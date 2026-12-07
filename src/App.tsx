@@ -1,0 +1,628 @@
+import React, { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import {
+  Activity,
+  Monitor,
+  Eye,
+  Globe,
+  Terminal as TermIcon,
+  FileText,
+  Shield,
+  DownloadCloud,
+  Settings as SettingsIcon,
+  Play,
+  Pause,
+  Square,
+  Power,
+  Copy,
+  Check,
+  Trash2,
+  RefreshCw,
+} from 'lucide-react';
+import { dict } from './i18n/translations';
+import type {
+  AppConfig,
+  BrowserStatus,
+  CliSessionRecord,
+  DashboardState,
+  LogEntry,
+  VisionCaptureRecord,
+  WindowInfo,
+} from './types';
+
+type TabId = 'home' | 'desktop' | 'vision' | 'browser' | 'terminal' | 'logs' | 'security' | 'updates' | 'settings';
+
+export default function App() {
+  const [tab, setTab] = useState<TabId>('home');
+  const [dash, setDash] = useState<DashboardState | null>(null);
+  const [cfg, setCfg] = useState<AppConfig | null>(null);
+  const [windows, setWindows] = useState<WindowInfo[]>([]);
+  const [visionHist, setVisionHist] = useState<VisionCaptureRecord[]>([]);
+  const [browser, setBrowser] = useState<BrowserStatus | null>(null);
+  const [cliHist, setCliHist] = useState<CliSessionRecord[]>([]);
+  const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [errorMsg, setErrorMsg] = useState<string | null>(null);
+
+  // Inputs
+  const [cfId, setCfId] = useState('');
+  const [cfHost, setCfHost] = useState('');
+  const [cfToken, setCfToken] = useState('');
+  const [copied, setCopied] = useState(false);
+
+  const [wsCmd, setWsCmd] = useState('notepad.exe');
+  const [brwUrl, setBrwUrl] = useState('https://example.com');
+  const [cliShell, setCliShell] = useState('powershell');
+  const [cliCmd, setCliCmd] = useState('$PSVersionTable.PSVersion');
+  const [logFilter, setLogFilter] = useState('');
+  const [logCat, setLogCat] = useState('');
+  const [updStatus, setUpdStatus] = useState<{ current_version: string; has_backup: boolean; available_version: { version: string; notes: string } | null } | null>(null);
+
+  const lang = cfg?.language ?? 'ru';
+  const t = dict[lang];
+
+  useEffect(() => {
+    document.documentElement.setAttribute('data-theme', cfg?.theme ?? 'dark');
+  }, [cfg?.theme]);
+
+  const refreshAll = async () => {
+    try {
+      const d = await invoke<DashboardState>('get_dashboard_state');
+      setDash(d);
+      if (!cfHost && d.tunnel.hostname) setCfHost(d.tunnel.hostname);
+      if (!cfId && d.tunnel.tunnel_id) setCfId(d.tunnel.tunnel_id);
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  useEffect(() => {
+    refreshAll();
+    invoke<AppConfig>('get_config').then(setCfg).catch(() => {});
+    const timer = setInterval(refreshAll, 2500);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    if (tab === 'desktop') {
+      invoke<WindowInfo[]>('ws_list_windows').then(setWindows).catch(() => {});
+    } else if (tab === 'vision') {
+      invoke<VisionCaptureRecord[]>('vision_history').then(setVisionHist).catch(() => {});
+    } else if (tab === 'browser') {
+      invoke<BrowserStatus>('browser_status').then(setBrowser).catch(() => {});
+    } else if (tab === 'terminal') {
+      invoke<CliSessionRecord[]>('cli_history').then(setCliHist).catch(() => {});
+    } else if (tab === 'logs') {
+      invoke<LogEntry[]>('get_logs', { category: logCat || null, limit: 200 }).then(setLogs).catch(() => {});
+    } else if (tab === 'updates') {
+      invoke('update_status').then((u: unknown) => setUpdStatus(u as never)).catch(() => {});
+    }
+  }, [tab, logCat]);
+
+  const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
+    { id: 'home', label: t.nav.home, icon: <Activity size={16} strokeWidth={1.6} /> },
+    { id: 'desktop', label: t.nav.desktop, icon: <Monitor size={16} strokeWidth={1.6} /> },
+    { id: 'vision', label: t.nav.vision, icon: <Eye size={16} strokeWidth={1.6} /> },
+    { id: 'browser', label: t.nav.browser, icon: <Globe size={16} strokeWidth={1.6} /> },
+    { id: 'terminal', label: t.nav.terminal, icon: <TermIcon size={16} strokeWidth={1.6} /> },
+    { id: 'logs', label: t.nav.logs, icon: <FileText size={16} strokeWidth={1.6} /> },
+    { id: 'security', label: t.nav.security, icon: <Shield size={16} strokeWidth={1.6} /> },
+    { id: 'updates', label: t.nav.updates, icon: <DownloadCloud size={16} strokeWidth={1.6} /> },
+    { id: 'settings', label: t.nav.settings, icon: <SettingsIcon size={16} strokeWidth={1.6} /> },
+  ];
+
+  const runSafe = async (fn: () => Promise<void>) => {
+    setErrorMsg(null);
+    try {
+      await fn();
+      await refreshAll();
+    } catch (e) {
+      setErrorMsg(String(e));
+    }
+  };
+
+  return (
+    <div className="app-shell">
+      <aside className="sidebar">
+        <div className="brand-row">
+          <svg width="24" height="24" viewBox="0 0 64 64" fill="none">
+            <rect x="2" y="2" width="60" height="60" rx="14" fill="#14171C" stroke="#2D333F" strokeWidth="2" />
+            <rect x="13" y="15" width="38" height="34" rx="4" stroke="#2563EB" strokeWidth="4" />
+            <path d="M25 24L42 32L32.5 34.8L29.5 44L25 24Z" fill="#2563EB" />
+          </svg>
+          <div>
+            <div className="brand-title">UnyDesk</div>
+            <div className="brand-meta mono">
+              v{dash?.version ?? '1.0.0'} {dash?.is_portable ? '· Portable' : ''}
+            </div>
+          </div>
+        </div>
+
+        <nav className="nav-list">
+          {navItems.map((n) => (
+            <button
+              key={n.id}
+              className={`nav-item ${tab === n.id ? 'active' : ''}`}
+              onClick={() => setTab(n.id)}
+            >
+              {n.icon}
+              <span>{n.label}</span>
+            </button>
+          ))}
+        </nav>
+
+        <button
+          className="btn btn-danger"
+          style={{ justifyContent: 'center' }}
+          onClick={() => invoke('quit_app_completely')}
+        >
+          <Power size={14} strokeWidth={1.6} />
+          <span>{t.actions.quit}</span>
+        </button>
+      </aside>
+
+      <div className="main-area">
+        <header className="topbar">
+          <div className="topbar-title">{navItems.find((i) => i.id === tab)?.label}</div>
+          <div className="topbar-actions">
+            <button
+              className={`btn ${dash?.agent_state === 'running' ? 'btn-primary' : ''}`}
+              onClick={() => runSafe(() => invoke('set_agent_state', { newState: 'running' }))}
+            >
+              <Play size={13} /> {t.actions.start}
+            </button>
+            <button
+              className="btn"
+              onClick={() => runSafe(() => invoke('set_agent_state', { newState: 'paused' }))}
+            >
+              <Pause size={13} /> {t.actions.pause}
+            </button>
+            <button
+              className="btn"
+              onClick={() => runSafe(() => invoke('set_agent_state', { newState: 'stopped' }))}
+            >
+              <Square size={13} /> {t.actions.stop}
+            </button>
+          </div>
+        </header>
+
+        <main className="content">
+          {errorMsg && (
+            <div className="panel" style={{ borderColor: 'var(--err)' }}>
+              <div className="row-inline" style={{ justifyContent: 'space-between' }}>
+                <span style={{ color: 'var(--err)' }}>{errorMsg}</span>
+                <button className="btn" onClick={() => setErrorMsg(null)}>OK</button>
+              </div>
+            </div>
+          )}
+
+          {tab === 'home' && dash && (
+            <>
+              <div className="grid-4">
+                <div className="panel">
+                  <div className="stat-label">{t.home.agentState}</div>
+                  <div className="stat-value">
+                    <span className={`status-dot ${dash.agent_state === 'running' ? 'dot-ok' : dash.agent_state === 'paused' ? 'dot-warn' : 'dot-err'}`} />
+                    {dash.agent_state}
+                  </div>
+                  <div className="stat-sub mono">{dash.active_task ?? 'idle'}</div>
+                </div>
+                <div className="panel">
+                  <div className="stat-label">{t.home.mcpStatus}</div>
+                  <div className="stat-value">
+                    <span className={`status-dot ${dash.mcp_running ? 'dot-ok' : 'dot-err'}`} />
+                    {dash.mcp_running ? 'Active' : 'Stopped'}
+                  </div>
+                  <div className="stat-sub mono">127.0.0.1:{dash.mcp_port}/mcp</div>
+                </div>
+                <div className="panel">
+                  <div className="stat-label">{t.home.tunnelStatus}</div>
+                  <div className="stat-value">
+                    <span className={`status-dot ${dash.tunnel.state === 'connected' ? 'dot-ok' : dash.tunnel.state === 'error' ? 'dot-err' : 'dot-warn'}`} />
+                    {dash.tunnel.state}
+                  </div>
+                  <div className="stat-sub mono">{dash.tunnel.hostname || 'not configured'}</div>
+                </div>
+                <div className="panel">
+                  <div className="stat-label">{t.home.clientStatus}</div>
+                  <div className="stat-value">
+                    <span className={`status-dot ${dash.auth.status === 'paired' ? 'dot-ok' : dash.auth.status === 'pending_approval' ? 'dot-accent' : 'dot-warn'}`} />
+                    {dash.auth.status}
+                  </div>
+                  <div className="stat-sub mono">{dash.auth.paired_client?.client_name ?? 'awaiting client'}</div>
+                </div>
+              </div>
+
+              <div className="grid-2">
+                <div className="panel">
+                  <div className="panel-header">
+                    <span className="panel-title">{t.home.chatgptConnect}</span>
+                    {dash.auth.pending_request && (
+                      <button
+                        className="btn btn-primary"
+                        onClick={() => runSafe(() => invoke('approve_pairing'))}
+                      >
+                        {t.actions.approve}
+                      </button>
+                    )}
+                  </div>
+                  <div className="stat-label">{t.home.transport}</div>
+                  <div className="row-inline">
+                    <input
+                      className="input mono"
+                      readOnly
+                      value={dash.tunnel.mcp_url ?? `http://127.0.0.1:${dash.mcp_port}/mcp`}
+                    />
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        navigator.clipboard.writeText(dash.tunnel.mcp_url ?? `http://127.0.0.1:${dash.mcp_port}/mcp`);
+                        setCopied(true);
+                        setTimeout(() => setCopied(false), 1800);
+                      }}
+                    >
+                      {copied ? <Check size={14} /> : <Copy size={14} />}
+                      {copied ? t.actions.copied : t.actions.copy}
+                    </button>
+                  </div>
+                  <div className="stat-sub">
+                    {dash.tunnel.mcp_url
+                      ? 'Use this HTTPS URL in ChatGPT Settings -> Connectors -> Create MCP Connector (OAuth).'
+                      : t.home.noTunnel}
+                  </div>
+                </div>
+
+                <div className="panel">
+                  <div className="panel-header">
+                    <span className="panel-title">{t.home.tunnelSetup}</span>
+                    <span className="stat-sub mono">
+                      cloudflared: {dash.tunnel.binary_present ? 'installed' : 'missing'}
+                    </span>
+                  </div>
+                  <div className="grid-2">
+                    <div className="field">
+                      <label className="field-label">Hostname</label>
+                      <input className="input mono" placeholder="mcp.yourdomain.com" value={cfHost} onChange={(e) => setCfHost(e.target.value)} />
+                    </div>
+                    <div className="field">
+                      <label className="field-label">Tunnel ID</label>
+                      <input className="input mono" placeholder="xxxxxxxx-xxxx-..." value={cfId} onChange={(e) => setCfId(e.target.value)} />
+                    </div>
+                  </div>
+                  <div className="field">
+                    <label className="field-label">Tunnel Token (stored in Windows DPAPI)</label>
+                    <input className="input mono" type="password" placeholder="eyJhIjoi..." value={cfToken} onChange={(e) => setCfToken(e.target.value)} />
+                  </div>
+                  <div className="row-inline">
+                    <button
+                      className="btn"
+                      onClick={() =>
+                        runSafe(() =>
+                          invoke('configure_tunnel', {
+                            tunnelId: cfId,
+                            hostname: cfHost,
+                            token: cfToken || null,
+                          })
+                        )
+                      }
+                    >
+                      {t.actions.save}
+                    </button>
+                    {!dash.tunnel.binary_present && (
+                      <button className="btn" onClick={() => runSafe(() => invoke('download_cloudflared'))}>
+                        {t.home.downloadCf}
+                      </button>
+                    )}
+                    {dash.tunnel.state !== 'connected' ? (
+                      <button className="btn btn-primary" onClick={() => runSafe(() => invoke('start_tunnel'))}>
+                        {t.home.startTunnel}
+                      </button>
+                    ) : (
+                      <button className="btn btn-danger" onClick={() => runSafe(() => invoke('stop_tunnel'))}>
+                        {t.home.stopTunnel}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              <div className="panel">
+                <div className="panel-header">
+                  <span className="panel-title">System Telemetry</span>
+                  <span className="stat-sub mono">
+                    {dash.metrics.os_name} {dash.metrics.os_version} (Build {dash.metrics.build_number})
+                  </span>
+                </div>
+                <div className="grid-4">
+                  <div>
+                    <div className="stat-label">CPU</div>
+                    <div className="stat-value mono">{dash.metrics.cpu_usage_percent.toFixed(1)}%</div>
+                    <div className="stat-sub">{dash.metrics.cpu_cores} cores</div>
+                  </div>
+                  <div>
+                    <div className="stat-label">RAM</div>
+                    <div className="stat-value mono">
+                      {dash.metrics.used_memory_mb} / {dash.metrics.total_memory_mb} MB
+                    </div>
+                  </div>
+                  <div>
+                    <div className="stat-label">AI Workspace</div>
+                    <div className="stat-value mono">{dash.workspace.active ? 'Active' : 'Idle'}</div>
+                    <div className="stat-sub">{dash.workspace.window_count} windows</div>
+                  </div>
+                  <div>
+                    <div className="stat-label">System Audio</div>
+                    <div className="stat-value mono">{dash.audio.system_audio_enabled ? 'Enabled' : 'Disabled'}</div>
+                    <div className="stat-sub">Cam/Mic: {dash.audio.camera_access}</div>
+                  </div>
+                </div>
+              </div>
+            </>
+          )}
+
+          {tab === 'desktop' && (
+            <div className="panel">
+              <div className="panel-header">
+                <span className="panel-title">Isolated AI Desktop (WinSta0\UnyDesk_AI_Workspace)</span>
+                <div className="row-inline">
+                  <button className="btn btn-primary" onClick={() => runSafe(async () => { await invoke('ws_start'); setWindows(await invoke('ws_list_windows')); })}>Start Workspace</button>
+                  <button className="btn" onClick={() => runSafe(async () => { await invoke('ws_stop'); setWindows([]); })}>Stop Workspace</button>
+                  <button className="btn" onClick={() => invoke<WindowInfo[]>('ws_list_windows').then(setWindows)}><RefreshCw size={13} /></button>
+                </div>
+              </div>
+              <div className="row-inline">
+                <input className="input mono" value={wsCmd} onChange={(e) => setWsCmd(e.target.value)} placeholder="notepad.exe" />
+                <button className="btn" onClick={() => runSafe(async () => { await invoke('ws_launch_app', { commandLine: wsCmd }); setWindows(await invoke('ws_list_windows')); })}>Launch in AI Desktop</button>
+              </div>
+              <table className="table">
+                <thead>
+                  <tr><th>HWND</th><th>PID</th><th>Title</th><th>Size</th><th>Action</th></tr>
+                </thead>
+                <tbody>
+                  {windows.map((w) => (
+                    <tr key={w.hwnd}>
+                      <td className="mono">{w.hwnd}</td>
+                      <td className="mono">{w.pid}</td>
+                      <td>{w.title}</td>
+                      <td className="mono">{w.width}x{w.height}</td>
+                      <td>
+                        <button className="btn" onClick={() => runSafe(async () => { await invoke('ws_capture_window', { hwnd: w.hwnd, label: w.title }); setTab('vision'); })}>Capture</button>
+                      </td>
+                    </tr>
+                  ))}
+                  {windows.length === 0 && (
+                    <tr><td colSpan={5} style={{ color: 'var(--text-muted)' }}>No windows in AI workspace yet.</td></tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {tab === 'vision' && (
+            <div className="panel">
+              <div className="panel-header">
+                <span className="panel-title">Vision & Screen Captures</span>
+                <button className="btn" onClick={() => invoke<VisionCaptureRecord[]>('vision_history').then(setVisionHist)}><RefreshCw size={13} /></button>
+              </div>
+              {visionHist.length === 0 && <div style={{ color: 'var(--text-muted)' }}>No visual captures yet.</div>}
+              <div className="grid-2">
+                {visionHist.map((v) => (
+                  <div key={v.id} className="panel">
+                    <div className="row-inline" style={{ justifyContent: 'space-between' }}>
+                      <span className="mono">{v.source}</span>
+                      <span className="stat-sub mono">{v.width}x{v.height} · {(v.size_bytes / 1024).toFixed(1)} KB</span>
+                    </div>
+                    <img src={`data:${v.mime_type};base64,${v.preview_base64}`} style={{ width: '100%', borderRadius: 4, border: '1px solid var(--border-hairline)' }} />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tab === 'browser' && browser && (
+            <div className="panel">
+              <div className="panel-header">
+                <span className="panel-title">AI Browser (Isolated CDP)</span>
+                <div className="row-inline">
+                  <button className="btn btn-primary" onClick={() => runSafe(async () => setBrowser(await invoke('browser_start', { headless: true })))}>Start Headless</button>
+                  <button className="btn" onClick={() => runSafe(async () => setBrowser(await invoke('browser_stop')))}>Stop</button>
+                </div>
+              </div>
+              <div className="stat-sub">
+                Detected: {browser.detected_browsers.map((b) => b.name).join(', ') || 'None'} · Active: {browser.browser_name ?? 'Stopped'} {browser.cdp_port ? `(127.0.0.1:${browser.cdp_port})` : ''}
+              </div>
+              <div className="row-inline">
+                <input className="input mono" value={brwUrl} onChange={(e) => setBrwUrl(e.target.value)} />
+                <button className="btn" onClick={() => runSafe(async () => setBrowser(await invoke('browser_open_tab', { url: brwUrl })))}>Open AI Tab</button>
+              </div>
+              <table className="table">
+                <thead><tr><th>Tab ID</th><th>Title</th><th>URL</th><th></th></tr></thead>
+                <tbody>
+                  {browser.tabs.map((tb) => (
+                    <tr key={tb.id}>
+                      <td className="mono">{tb.id.slice(0, 12)}</td>
+                      <td>{tb.title}</td>
+                      <td className="mono">{tb.url}</td>
+                      <td><button className="btn" onClick={() => runSafe(async () => setBrowser(await invoke('browser_close_tab', { tabId: tb.id })))}>Close</button></td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {tab === 'terminal' && (
+            <div className="panel">
+              <div className="panel-header">
+                <span className="panel-title">CLI & PowerShell</span>
+              </div>
+              <div className="row-inline">
+                <select className="select" style={{ width: 150 }} value={cliShell} onChange={(e) => setCliShell(e.target.value)}>
+                  <option value="powershell">PowerShell</option>
+                  <option value="pwsh">PowerShell 7</option>
+                  <option value="cmd">CMD</option>
+                </select>
+                <input className="input mono" value={cliCmd} onChange={(e) => setCliCmd(e.target.value)} />
+                <button
+                  className="btn btn-primary"
+                  onClick={() =>
+                    runSafe(async () => {
+                      await invoke('cli_run', { shell: cliShell, command: cliCmd, workingDir: null });
+                      setCliHist(await invoke('cli_history'));
+                    })
+                  }
+                >
+                  {t.actions.run}
+                </button>
+              </div>
+              {cliHist.map((c) => (
+                <div key={c.session_id} className="panel">
+                  <div className="row-inline" style={{ justifyContent: 'space-between' }}>
+                    <span className="mono">{c.shell} &gt; {c.command}</span>
+                    <span className="stat-sub mono">{c.status} · exit={c.exit_code ?? '-'} · {c.duration_ms}ms</span>
+                  </div>
+                  {(c.stdout || c.stderr) && (
+                    <pre className="terminal-output">{c.stdout}{c.stderr ? `\n[stderr]\n${c.stderr}` : ''}</pre>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+
+          {tab === 'logs' && (
+            <div className="panel">
+              <div className="panel-header">
+                <span className="panel-title">System & MCP Logs</span>
+                <div className="row-inline">
+                  <select className="select" style={{ width: 130 }} value={logCat} onChange={(e) => setLogCat(e.target.value)}>
+                    <option value="">All</option>
+                    <option value="CORE">CORE</option>
+                    <option value="MCP">MCP</option>
+                    <option value="AUTH">AUTH</option>
+                    <option value="CF">CF</option>
+                    <option value="WS">WS</option>
+                    <option value="BRW">BRW</option>
+                    <option value="CLI">CLI</option>
+                  </select>
+                  <input className="input" style={{ width: 200 }} placeholder="Filter..." value={logFilter} onChange={(e) => setLogFilter(e.target.value)} />
+                  <button className="btn" onClick={() => invoke<LogEntry[]>('get_logs', { category: logCat || null, limit: 200 }).then(setLogs)}><RefreshCw size={13} /></button>
+                </div>
+              </div>
+              <table className="table">
+                <thead><tr><th>Time</th><th>Cat</th><th>Level</th><th>Message</th></tr></thead>
+                <tbody>
+                  {logs
+                    .filter((l) => !logFilter || l.message.toLowerCase().includes(logFilter.toLowerCase()))
+                    .map((l) => (
+                      <tr key={l.id}>
+                        <td className="mono" style={{ whiteSpace: 'nowrap' }}>{l.timestamp.slice(11, 19)}</td>
+                        <td className="mono">{l.category}</td>
+                        <td className="mono">{l.level}</td>
+                        <td>{l.message}</td>
+                      </tr>
+                    ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {tab === 'security' && dash && (
+            <div className="grid-2">
+              <div className="panel">
+                <div className="panel-title">Trusted Client Pairing</div>
+                <div className="stat-sub">{t.security.bindingId}: <span className="mono">{dash.auth.paired_client?.binding_id ?? 'none'}</span></div>
+                <div className="stat-sub">{t.security.clientName}: <span className="mono">{dash.auth.paired_client?.client_name ?? 'none'}</span></div>
+                <div className="stat-sub">{t.security.activeSessions}: <span className="mono">{dash.auth.active_sessions_count}</span></div>
+                <div className="row-inline" style={{ marginTop: 8 }}>
+                  {dash.auth.pending_request && (
+                    <button className="btn btn-primary" onClick={() => runSafe(() => invoke('approve_pairing'))}>{t.actions.approve}</button>
+                  )}
+                  <button className="btn btn-danger" onClick={() => runSafe(() => invoke('reset_binding'))}>
+                    <Trash2 size={14} /> {t.actions.resetBinding}
+                  </button>
+                </div>
+              </div>
+
+              <div className="panel">
+                <div className="panel-title">Hardware & Audio Policy</div>
+                <div className="stat-sub">{t.security.hardwareBan}</div>
+                <div className="row-inline">
+                  <span className="mono">Camera: {dash.audio.camera_access}</span>
+                  <span className="mono">Mic: {dash.audio.microphone_access}</span>
+                </div>
+                <div className="row-inline" style={{ marginTop: 8 }}>
+                  <button
+                    className={`btn ${dash.audio.system_audio_enabled ? 'btn-primary' : ''}`}
+                    onClick={() => runSafe(() => invoke('set_system_audio', { enabled: !dash.audio.system_audio_enabled }))}
+                  >
+                    {t.security.systemAudio}: {dash.audio.system_audio_enabled ? 'ON' : 'OFF'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {tab === 'updates' && (
+            <div className="panel">
+              <div className="panel-header">
+                <span className="panel-title">Updates</span>
+                <div className="row-inline">
+                  <button className="btn btn-primary" onClick={() => runSafe(async () => { await invoke('check_updates'); setUpdStatus(await invoke('update_status')); })}>{t.actions.checkUpdates}</button>
+                  {updStatus?.has_backup && (
+                    <button className="btn" onClick={() => runSafe(() => invoke('rollback_update'))}>{t.actions.rollback}</button>
+                  )}
+                </div>
+              </div>
+              <div className="mono">Current: v{updStatus?.current_version ?? dash?.version ?? '1.0.0'}</div>
+              <div className="stat-sub">
+                {updStatus?.available_version
+                  ? `Available: v${updStatus.available_version.version}`
+                  : 'You are on the latest verified release.'}
+              </div>
+            </div>
+          )}
+
+          {tab === 'settings' && cfg && (
+            <div className="panel">
+              <div className="panel-title">Settings</div>
+              <div className="grid-2">
+                <div className="field">
+                  <label className="field-label">Language</label>
+                  <select className="select" value={cfg.language} onChange={(e) => setCfg({ ...cfg, language: e.target.value as 'ru' | 'en' })}>
+                    <option value="ru">Русский</option>
+                    <option value="en">English</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="field-label">Theme</label>
+                  <select className="select" value={cfg.theme} onChange={(e) => setCfg({ ...cfg, theme: e.target.value as 'dark' | 'light' })}>
+                    <option value="dark">Dark</option>
+                    <option value="light">Light</option>
+                  </select>
+                </div>
+                <div className="field">
+                  <label className="field-label">Image Quality (30-95)</label>
+                  <input className="input mono" type="number" value={cfg.image_quality} onChange={(e) => setCfg({ ...cfg, image_quality: Number(e.target.value) })} />
+                </div>
+                <div className="field">
+                  <label className="field-label">Command Timeout (sec)</label>
+                  <input className="input mono" type="number" value={cfg.command_timeout_secs} onChange={(e) => setCfg({ ...cfg, command_timeout_secs: Number(e.target.value) })} />
+                </div>
+              </div>
+              <div className="row-inline" style={{ marginTop: 8 }}>
+                <label className="row-inline">
+                  <input type="checkbox" checked={cfg.minimize_to_tray} onChange={(e) => setCfg({ ...cfg, minimize_to_tray: e.target.checked })} />
+                  <span>Minimize to system tray on close</span>
+                </label>
+              </div>
+              <div>
+                <button className="btn btn-primary" onClick={() => runSafe(async () => setCfg(await invoke('save_config', { config: cfg })))}>
+                  {t.actions.save}
+                </button>
+              </div>
+            </div>
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,34 @@
+[package]
+name = "unydesk-mcp"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+unydesk-core = { path = "../unydesk-core" }
+unydesk-auth = { path = "../unydesk-auth" }
+unydesk-workspace = { path = "../unydesk-workspace" }
+unydesk-browser = { path = "../unydesk-browser" }
+unydesk-cli = { path = "../unydesk-cli" }
+unydesk-vision = { path = "../unydesk-vision" }
+unydesk-audio = { path = "../unydesk-audio" }
+unydesk-tunnel = { path = "../unydesk-tunnel" }
+unydesk-updater = { path = "../unydesk-updater" }
+tokio.workspace = true
+axum.workspace = true
+tower-http.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+parking_lot.workspace = true
+sysinfo.workspace = true
+walkdir.workspace = true
+zip.workspace = true
+base64.workspace = true
+
+[dev-dependencies]
+reqwest.workspace = true
+sha2.workspace = true
+windows.workspace = true
+

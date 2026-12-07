@@ -1,0 +1,17 @@
+[package]
+name = "unydesk-browser"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+unydesk-core = { path = "../unydesk-core" }
+tokio.workspace = true
+reqwest.workspace = true
+tokio-tungstenite.workspace = true
+futures-util.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+url.workspace = true
+uuid.workspace = true

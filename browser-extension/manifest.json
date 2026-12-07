@@ -1,0 +1,13 @@
+{
+  "manifest_version": 3,
+  "name": "UnyDesk Tab Bridge",
+  "version": "1.0.0",
+  "description": "Lists open browser tabs and hands off a selected tab URL to the isolated UnyDesk AI Workspace without extracting cookies or credentials.",
+  "permissions": ["tabs"],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "action": {
+    "default_title": "UnyDesk Tab Bridge"
+  }
+}

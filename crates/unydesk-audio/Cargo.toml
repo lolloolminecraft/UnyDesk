@@ -1,0 +1,13 @@
+[package]
+name = "unydesk-audio"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+unydesk-core = { path = "../unydesk-core" }
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+tokio.workspace = true
+windows.workspace = true

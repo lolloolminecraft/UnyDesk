@@ -1,0 +1,28 @@
+[package]
+name = "unydesk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "UnyDesk — Isolated Local Computer Control & MCP Bridge for Windows"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+unydesk-core = { path = "../crates/unydesk-core" }
+unydesk-auth = { path = "../crates/unydesk-auth" }
+unydesk-mcp = { path = "../crates/unydesk-mcp" }
+unydesk-workspace = { path = "../crates/unydesk-workspace" }
+unydesk-browser = { path = "../crates/unydesk-browser" }
+unydesk-cli = { path = "../crates/unydesk-cli" }
+unydesk-vision = { path = "../crates/unydesk-vision" }
+unydesk-audio = { path = "../crates/unydesk-audio" }
+unydesk-tunnel = { path = "../crates/unydesk-tunnel" }
+unydesk-updater = { path = "../crates/unydesk-updater" }
+tauri = { version = "2", features = ["tray-icon"] }
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+parking_lot.workspace = true
+chrono.workspace = true
+base64.workspace = true
