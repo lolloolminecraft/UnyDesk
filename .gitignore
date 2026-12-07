@@ -1,0 +1,13 @@
+node_modules/
+dist/
+target/
+*.exe
+*.zip
+*.dpapi
+*.log
+.env
+.env.*
+!.env.example
+secrets*
+data/
+dist-release/
