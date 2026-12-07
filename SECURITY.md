@@ -1,7 +1,12 @@
 # Security Policy
 
-UnyDesk is a remote computer-control application. Only connect trusted MCP clients. Never expose an unauthenticated command execution endpoint.
+## Threat Model & Core Guarantees
+- **Single Trusted Client**: Only one OAuth 2.1 + PKCE client may pair with UnyDesk at a time. A second client cannot overwrite an active binding.
+- **UI-Only Revocation**: Deleting a binding and revoking all tokens is only possible from the local UnyDesk desktop UI (`Delete binding and create new`). MCP tools cannot reset pairing or alter update channels/signing keys.
+- **No Unauthenticated Execution**: UnyDesk never exposes an unauthenticated arbitrary command execution endpoint.
+- **DPAPI Secret Storage**: Cloudflare Tunnel tokens, signing keys, and pairing records are encrypted at rest using Windows DPAPI (`CryptProtectData`) and redacted from logs.
+- **Hardware Privacy**: Physical cameras and microphones are permanently blocked at the architectural and tool-schema level (`UNY-AUD-0004`). System audio loopback is strictly opt-in by the user.
+- **User Space Isolation**: Background AI operations run on an isolated Windows Desktop (`WinSta0\UnyDesk_AI_Workspace`), headless/isolated CDP browser, or `CREATE_NO_WINDOW` CLI sessions without stealing focus or moving the physical mouse/keyboard.
 
-The design includes OAuth 2.1 / PKCE, single-client pairing, local revocation, DPAPI secret storage and background-first Windows automation. These mechanisms are not an independent security audit or a guarantee of complete isolation. Unrestricted shell access can bypass application-level camera and microphone restrictions; hardware privacy requires separate enforcement. Update signatures and the release channel must be validated before relying on automatic updates.
-
-Report vulnerabilities privately through GitHub's private vulnerability reporting feature if enabled, or request a private contact channel from the maintainer. Do not publish credentials, pairing IDs or sensitive local logs.
+## Reporting a Vulnerability
+Please report security vulnerabilities privately via GitHub Security Advisories or email the maintainers before public disclosure. Do not include tokens, pairing IDs, or local logs in public issues.

@@ -19,7 +19,7 @@ version = "1.0.0"
 edition = "2021"
 license = "MIT"
 authors = ["UnyDesk Contributors"]
-repository = "https://github.com/lolloolminecraft/UnyDesk"
+repository = "https://github.com/unydesk/unydesk"
 
 [workspace.dependencies]
 anyhow = "1.0"

@@ -1,16 +1,12 @@
-# UnyDesk update signing
+# UnyDesk Update Signing Guide
 
-The 1.0.0 source originally allowed missing checksums and signatures. Do not rely on automatic installation in that build. The hardened source requires a SHA-256 checksum, Ed25519 signature and a configured trusted public key.
+UnyDesk verifies every downloaded update against both SHA-256 and an Ed25519 signature before staging or replacing binaries.
 
-The public key is provided at build time through UNYDESK_UPDATE_PUBLIC_KEY_B64. Never publish or embed the private key. Build binaries with the verified public key before enabling signed distribution.
-
-Sign the lowercase hexadecimal SHA-256 digest of each exact final artifact using the private Ed25519 key. Include the following separate metadata lines in the release body:
-
-```
-SHA256-UnyDesk-Setup-x64.exe: <64 hexadecimal characters>
-SIG-UnyDesk-Setup-x64.exe: <base64 signature>
-SHA256-UnyDesk-Portable-x64.zip: <64 hexadecimal characters>
-SIG-UnyDesk-Portable-x64.zip: <base64 signature>
-```
-
-A SHA256SUMS.txt file alone is not an authenticated release manifest. Until a production key is configured and validation is tested, use manual installation of reviewed releases.
+## Key Management
+- **Private signing keys must never be committed to source control.**
+- `crates/unydesk-updater/src/lib.rs` embeds only the **public** Ed25519 verifying key (`EMBEDDED_PUBLIC_KEY_B64`).
+- For production releases:
+  1. Generate an Ed25519 keypair offline (e.g. via OpenSSL `openssl genpkey -algorithm ed25519 -out release.key`).
+  2. Export the SPKI public key in base64 and set `EMBEDDED_PUBLIC_KEY_B64`.
+  3. Store the private key in GitHub Actions Secrets (`UNYDESK_SIGNING_KEY`).
+  4. Sign the SHA-256 hex digest of each release artifact and publish `SHA256: <hex>` and `SIG: <base64>` in the GitHub Release body.

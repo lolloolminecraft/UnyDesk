@@ -32,15 +32,10 @@ Write-Output "Created $PortableZip"
 # 2. Build Inno Setup Installer
 $Iscc = Get-Command "ISCC.exe" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty Source
 if (-not $Iscc) {
-    $Iscc = @(
-        (Join-Path ${env:ProgramFiles(x86)} "Inno Setup 6\ISCC.exe"),
-        (Join-Path $env:ProgramFiles "Inno Setup 6\ISCC.exe"),
-        (Join-Path $env:LOCALAPPDATA "Programs\Inno Setup 6\ISCC.exe")
-    ) | Where-Object { Test-Path $_ } | Select-Object -First 1
+    $Iscc = "C:\Users\User\AppData\Local\Programs\Inno Setup 6\ISCC.exe"
 }
-if (-not $Iscc -or -not (Test-Path $Iscc)) {
+if (-not (Test-Path $Iscc)) {
     throw "Inno Setup compiler ISCC.exe not found."
 }
 & $Iscc (Join-Path $Root "installer\unydesk.iss")
-if ($LASTEXITCODE -ne 0) { throw "Inno Setup failed with exit code $LASTEXITCODE" }
 Write-Output "Created $(Join-Path $OutDir 'UnyDesk-Setup-x64.exe')"

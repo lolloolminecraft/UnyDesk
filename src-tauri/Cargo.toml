@@ -5,6 +5,10 @@ edition.workspace = true
 license.workspace = true
 description = "UnyDesk — Isolated Local Computer Control & MCP Bridge for Windows"
 
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
