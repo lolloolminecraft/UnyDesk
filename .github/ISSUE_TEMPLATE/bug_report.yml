@@ -1,0 +1,28 @@
+name: Bug Report
+description: Report a bug or error code in UnyDesk
+body:
+  - type: input
+    id: version
+    attributes:
+      label: UnyDesk Version
+      placeholder: "1.0.0"
+    validations:
+      required: true
+  - type: input
+    id: error_code
+    attributes:
+      label: Error Code (if any)
+      placeholder: "UNY-MCP-0001"
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+    validations:
+      required: true
+  - type: checkboxes
+    id: sanitization
+    attributes:
+      label: Security Check
+      options:
+        - label: I removed any Cloudflare tokens, pairing IDs, and private paths.
+          required: true
