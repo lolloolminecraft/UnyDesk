@@ -1,0 +1,23 @@
+UnyDesk Third-Party Licenses
+=============================
+
+UnyDesk integrates the following open-source libraries and external tools:
+
+1. Tauri (MIT / Apache-2.0) - Desktop application framework
+2. Tokio (MIT) - Asynchronous Rust runtime
+3. Axum (MIT) - HTTP & Streamable MCP server
+4. Tower-HTTP (MIT) - HTTP middleware
+5. Reqwest (MIT / Apache-2.0) - HTTP client with rustls
+6. Tokio-Tungstenite (MIT) - WebSocket client for Chrome DevTools Protocol
+7. Serde / Serde_JSON (MIT / Apache-2.0) - Serialization
+8. Windows-rs (MIT / Apache-2.0) - Official Windows API & COM/UIA/DPAPI/WASAPI bindings
+9. Sysinfo (MIT) - System CPU, memory, disk, and process telemetry
+10. Image (MIT / Apache-2.0) - Image decoding, resizing, JPEG/PNG/WebP encoding
+11. Ed25519-Dalek (BSD-3-Clause) - Ed25519 signature verification for updates
+12. SHA2 / HMAC (MIT / Apache-2.0) - Cryptographic hashing and token MACs
+13. Zip (MIT) - Archive creation and extraction
+14. React / React-DOM (MIT) - Frontend UI library
+15. Lucide-React (ISC) - UI icons
+16. cloudflared (Apache-2.0, downloaded at runtime from official Cloudflare releases) - Persistent HTTPS tunnel
+17. FFmpeg / FFprobe (LGPL/GPL, external user-installed CLI if used for video/audio)
+18. whisper.cpp (MIT, optional external local STT binary)

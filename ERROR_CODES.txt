@@ -1,0 +1,240 @@
+UnyDesk Error Code Reference (v1.0.0)
+======================================
+Every code below corresponds 1-to-1 with ErrorCode in crates/unydesk-core/src/error.rs.
+
+[CORE]
+UNY-CORE-0001 | CoreInitFailed
+  Cause: UnyDesk core failed to initialize data directory or subsystems.
+  Remediation: Verify write permissions to %LOCALAPPDATA%\UnyDesk (or .\data in Portable mode) and restart.
+
+UNY-CORE-0002 | CoreConfigLoadFailed
+  Cause: config.json is missing permissions or contains invalid JSON.
+  Remediation: Restore config.json from backup or delete it to regenerate defaults.
+
+UNY-CORE-0003 | CoreConfigSaveFailed
+  Cause: Unable to write config.json (disk full or permission denied).
+  Remediation: Free disk space and ensure write access to the data directory.
+
+UNY-CORE-0004 | CoreSecretStoreFailed
+  Cause: Windows DPAPI CryptProtectData/CryptUnprotectData failed or secrets.dpapi belongs to another Windows user.
+  Remediation: Delete secrets.dpapi, re-pair client, and re-enter Cloudflare Tunnel Token.
+
+UNY-CORE-0005 | CoreJobObjectFailed
+  Cause: Windows Job Object creation or child process assignment failed.
+  Remediation: Restart UnyDesk in a standard user session.
+
+UNY-CORE-0006 | CoreUnsupportedOs
+  Cause: Unsupported Windows version detected.
+  Remediation: Run UnyDesk on Windows 10 (1809+) or Windows 11 x64.
+
+[MCP]
+UNY-MCP-0001 | McpBindFailed
+  Cause: Local MCP HTTP port (default 37420) is already in use.
+  Remediation: Change local_mcp_port in Settings or stop the conflicting process.
+
+UNY-MCP-0002 | McpInvalidRequest
+  Cause: Malformed JSON-RPC 2.0 payload received by MCP server.
+  Remediation: Ensure client follows MCP JSON-RPC 2.0 specification.
+
+UNY-MCP-0003 | McpToolNotFound
+  Cause: Client invoked an unknown MCP tool name.
+  Remediation: Call tools/list to inspect supported tools.
+
+UNY-MCP-0004 | McpInvalidParams
+  Cause: Required tool arguments missing or wrong type.
+  Remediation: Match the tool's inputSchema.
+
+UNY-MCP-0005 | McpOperationCancelled
+  Cause: Operation was cancelled by user or client.
+  Remediation: Retry if needed.
+
+UNY-MCP-0006 | McpPaused
+  Cause: Agent is paused or stopped by the user in UnyDesk UI.
+  Remediation: Click Start/Resume in UnyDesk.
+
+[AUTH]
+UNY-AUTH-0001 | AuthUnauthorized
+  Cause: Missing, invalid, or revoked Bearer token.
+  Remediation: Pair client via OAuth 2.1 + PKCE in UnyDesk.
+
+UNY-AUTH-0002 | AuthTokenExpired
+  Cause: Access token or authorization code expired.
+  Remediation: Refresh token or re-authorize.
+
+UNY-AUTH-0003 | AuthClientAlreadyPaired
+  Cause: A second client attempted to register while a single trusted client is already paired.
+  Remediation: Click "Delete binding and create new" in UnyDesk Security settings if you intend to replace the client.
+
+UNY-AUTH-0004 | AuthPairingPending
+  Cause: No pending pairing request in queue when approve was clicked.
+  Remediation: Initiate connection from ChatGPT first.
+
+UNY-AUTH-0005 | AuthReplayDetected
+  Cause: Duplicate x-unydesk-nonce detected.
+  Remediation: Generate a unique nonce per request.
+
+UNY-AUTH-0006 | AuthForbiddenFromMcp
+  Cause: Attempted to reset pairing or modify security policy from MCP.
+  Remediation: Perform pairing reset only in the local UnyDesk UI.
+
+[CLOUDFLARE]
+UNY-CF-0001 | CfBinaryMissing
+  Cause: cloudflared.exe not found in bin directory or PATH.
+  Remediation: Click "Download cloudflared" in UnyDesk Home.
+
+UNY-CF-0002 | CfDownloadFailed
+  Cause: Network error while downloading cloudflared from GitHub Releases.
+  Remediation: Check internet connection and retry.
+
+UNY-CF-0003 | CfChecksumMismatch
+  Cause: Downloaded cloudflared.exe SHA-256 did not match official release checksum.
+  Remediation: Retry download or install official cloudflared manually.
+
+UNY-CF-0004 | CfTokenMissing
+  Cause: Cloudflare Tunnel Token is not configured.
+  Remediation: Enter Tunnel Token and Hostname in UnyDesk Home.
+
+UNY-CF-0005 | CfStartFailed
+  Cause: cloudflared.exe failed to spawn.
+  Remediation: Check antivirus exclusions and binary integrity.
+
+UNY-CF-0006 | CfEndpointUnreachable
+  Cause: Public HTTPS /health endpoint did not respond.
+  Remediation: Verify Cloudflare Zero Trust public hostname routes to http://127.0.0.1:37420.
+
+[WORKSPACE]
+UNY-WS-0001 | WsDesktopCreateFailed
+  Cause: CreateDesktopW failed on WinSta0.
+  Remediation: Ensure UnyDesk runs in an interactive Windows desktop session.
+
+UNY-WS-0002 | WsProcessLaunchFailed
+  Cause: Failed to launch application inside isolated AI desktop.
+  Remediation: Verify executable path and permissions.
+
+UNY-WS-0003 | WsMainSpaceDenied
+  Cause: AI attempted main user-space GUI interaction without explicit user authorization.
+  Remediation: Use CLI, API, CDP, or AI Workspace, or explicitly authorize the action.
+
+UNY-WS-0004 | WsWindowNotFound
+  Cause: Target HWND is invalid or closed.
+  Remediation: Refresh window list via gui_list_windows.
+
+[UI AUTOMATION]
+UNY-UIA-0001 | UiaInitFailed
+  Cause: Windows COM IUIAutomation initialization failed.
+  Remediation: Restart UnyDesk.
+
+UNY-UIA-0002 | UiaElementNotFound
+  Cause: No descendant UIA element matched the requested name.
+  Remediation: Run gui_uia_inspect to list available element names.
+
+UNY-UIA-0003 | UiaActionUnsupported
+  Cause: Target control does not support InvokePattern or ValuePattern.
+  Remediation: Use gui_post_click or gui_post_text instead.
+
+[BROWSER]
+UNY-BRW-0001 | BrwNotFound
+  Cause: No Chromium-based browser (Edge/Chrome/Brave) found.
+  Remediation: Install Microsoft Edge or Google Chrome.
+
+UNY-BRW-0002 | BrwCdpConnectFailed
+  Cause: Failed to connect to local loopback CDP port.
+  Remediation: Start AI Browser first.
+
+UNY-BRW-0003 | BrwTabNotFound
+  Cause: Requested tab_id does not exist.
+  Remediation: Call brw_list_tabs to get valid tab IDs.
+
+UNY-BRW-0004 | BrwActionFailed
+  Cause: CDP command failed or WebSocket closed.
+  Remediation: Retry or verify selector/URL.
+
+[CLI]
+UNY-CLI-0001 | CliSpawnFailed
+  Cause: Failed to spawn shell (powershell/pwsh/cmd).
+  Remediation: Verify shell executable and working directory.
+
+UNY-CLI-0002 | CliTimeout
+  Cause: Command exceeded configured timeout_secs.
+  Remediation: Increase timeout in Settings or run shorter commands.
+
+UNY-CLI-0003 | CliSessionNotFound
+  Cause: Session ID not currently running.
+  Remediation: Check cli_history.
+
+UNY-CLI-0004 | CliCancelled
+  Cause: Command cancelled by user or agent.
+  Remediation: None required.
+
+[FILESYSTEM]
+UNY-FS-0001 | FsNotFound
+  Cause: File or directory does not exist.
+  Remediation: Verify path.
+
+UNY-FS-0002 | FsAccessDenied
+  Cause: Windows denied access to path.
+  Remediation: Check file permissions or locks.
+
+UNY-FS-0003 | FsIoError
+  Cause: General filesystem IO error.
+  Remediation: Check disk space and path validity.
+
+UNY-FS-0004 | FsArchiveFailed
+  Cause: Zip creation or extraction failed.
+  Remediation: Verify archive integrity and destination path.
+
+[VISION]
+UNY-VIS-0001 | VisCaptureFailed
+  Cause: Window or screen region capture failed.
+  Remediation: Verify HWND or coordinates.
+
+UNY-VIS-0002 | VisOcrFailed
+  Cause: Windows.Media.Ocr failed or language pack missing.
+  Remediation: Check image format and Windows OCR language packs.
+
+UNY-VIS-0003 | VisMediaProcessFailed
+  Cause: Image decoding or ffmpeg/ffprobe execution failed.
+  Remediation: Ensure ffmpeg/ffprobe is installed and media file is valid.
+
+[AUDIO]
+UNY-AUD-0001 | AudCaptureDisabled
+  Cause: System audio loopback capture is disabled by user.
+  Remediation: Enable it in UnyDesk Security settings.
+
+UNY-AUD-0002 | AudLoopbackFailed
+  Cause: WASAPI loopback initialization failed.
+  Remediation: Ensure an active audio output device is connected.
+
+UNY-AUD-0003 | AudTranscribeFailed
+  Cause: ffmpeg or local whisper-cli.exe/model missing or failed.
+  Remediation: Place whisper-cli.exe and ggml-*.bin in UnyDesk data/bin/.
+
+UNY-AUD-0004 | AudHardwareForbidden
+  Cause: Access to physical camera or microphone is permanently blocked.
+  Remediation: Use system loopback (when enabled) or media files.
+
+[UPDATER]
+UNY-UPD-0001 | UpdCheckFailed
+  Cause: Failed to fetch release metadata from GitHub Releases.
+  Remediation: Check internet connection.
+
+UNY-UPD-0002 | UpdDownloadFailed
+  Cause: Update download interrupted.
+  Remediation: Retry download (supports HTTP Range resume).
+
+UNY-UPD-0003 | UpdChecksumMismatch
+  Cause: Downloaded update SHA-256 mismatch.
+  Remediation: Retry download; do not install corrupted files.
+
+UNY-UPD-0004 | UpdSignatureInvalid
+  Cause: Ed25519 signature verification failed.
+  Remediation: Abort update; only install officially signed releases.
+
+UNY-UPD-0005 | UpdApplyFailed
+  Cause: Failed to back up, stage, or roll back binary.
+  Remediation: Check write permissions.
+
+[INSTALLER]
+UNY-INST-0001 | InstWebView2Missing
+  Cause: Microsoft Edge WebView2 Runtime is not installed.
+  Remediation: Install the official WebView2 Evergreen Bootstrapper from Microsoft.
