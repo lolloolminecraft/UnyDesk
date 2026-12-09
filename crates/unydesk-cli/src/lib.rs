@@ -52,7 +52,7 @@ struct RunningHandle {
 
 pub struct CliManager {
     ctx: Arc<AppContext>,
-    sessions: DashMap<String, CliSessionRecord>,
+    sessions: Arc<DashMap<String, CliSessionRecord>>,
     history_order: Mutex<VecDeque<String>>,
     running: DashMap<String, RunningHandle>,
 }
@@ -61,7 +61,7 @@ impl CliManager {
     pub fn new(ctx: Arc<AppContext>) -> Self {
         Self {
             ctx,
-            sessions: DashMap::new(),
+            sessions: Arc::new(DashMap::new()),
             history_order: Mutex::new(VecDeque::with_capacity(200)),
             running: DashMap::new(),
         }
@@ -214,7 +214,7 @@ impl CliManager {
         let stderr_pipe = child.stderr.take();
 
         let sid_out = session_id.clone();
-        let sessions_out = self.sessions.clone();
+        let sessions_out = Arc::clone(&self.sessions);
         let secrets_out = self.ctx.secrets.clone();
         let out_task = tokio::spawn(async move {
             if let Some(pipe) = stdout_pipe {
@@ -232,7 +232,7 @@ impl CliManager {
         });
 
         let sid_err = session_id.clone();
-        let sessions_err = self.sessions.clone();
+        let sessions_err = Arc::clone(&self.sessions);
         let secrets_err = self.ctx.secrets.clone();
         let err_task = tokio::spawn(async move {
             if let Some(pipe) = stderr_pipe {
