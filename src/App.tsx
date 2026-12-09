@@ -18,6 +18,8 @@ import {
   Check,
   Trash2,
   RefreshCw,
+  Stethoscope,
+  Compass,
 } from 'lucide-react';
 import { dict } from './i18n/translations';
 import type {
@@ -25,12 +27,24 @@ import type {
   BrowserStatus,
   CliSessionRecord,
   DashboardState,
+  DiagnosticsReport,
   LogEntry,
   VisionCaptureRecord,
   WindowInfo,
 } from './types';
 
-type TabId = 'home' | 'desktop' | 'vision' | 'browser' | 'terminal' | 'logs' | 'security' | 'updates' | 'settings';
+type TabId =
+  | 'home'
+  | 'wizard'
+  | 'diagnostics'
+  | 'desktop'
+  | 'vision'
+  | 'browser'
+  | 'terminal'
+  | 'logs'
+  | 'security'
+  | 'updates'
+  | 'settings';
 
 export default function App() {
   const [tab, setTab] = useState<TabId>('home');
@@ -41,6 +55,8 @@ export default function App() {
   const [browser, setBrowser] = useState<BrowserStatus | null>(null);
   const [cliHist, setCliHist] = useState<CliSessionRecord[]>([]);
   const [logs, setLogs] = useState<LogEntry[]>([]);
+  const [diag, setDiag] = useState<DiagnosticsReport | null>(null);
+  const [diagRunning, setDiagRunning] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   // Inputs
@@ -48,6 +64,8 @@ export default function App() {
   const [cfHost, setCfHost] = useState('');
   const [cfToken, setCfToken] = useState('');
   const [copied, setCopied] = useState(false);
+  const [diagCopied, setDiagCopied] = useState(false);
+  const [portInput, setPortInput] = useState('37420');
 
   const [wsCmd, setWsCmd] = useState('notepad.exe');
   const [brwUrl, setBrwUrl] = useState('https://example.com');
@@ -55,7 +73,11 @@ export default function App() {
   const [cliCmd, setCliCmd] = useState('$PSVersionTable.PSVersion');
   const [logFilter, setLogFilter] = useState('');
   const [logCat, setLogCat] = useState('');
-  const [updStatus, setUpdStatus] = useState<{ current_version: string; has_backup: boolean; available_version: { version: string; notes: string } | null } | null>(null);
+  const [updStatus, setUpdStatus] = useState<{
+    current_version: string;
+    has_backup: boolean;
+    available_version: { version: string; notes: string } | null;
+  } | null>(null);
 
   const lang = cfg?.language ?? 'ru';
   const t = dict[lang];
@@ -70,6 +92,7 @@ export default function App() {
       setDash(d);
       if (!cfHost && d.tunnel.hostname) setCfHost(d.tunnel.hostname);
       if (!cfId && d.tunnel.tunnel_id) setCfId(d.tunnel.tunnel_id);
+      if (d.mcp_port) setPortInput(String(d.mcp_port));
     } catch (e) {
       setErrorMsg(String(e));
     }
@@ -78,7 +101,7 @@ export default function App() {
   useEffect(() => {
     refreshAll();
     invoke<AppConfig>('get_config').then(setCfg).catch(() => {});
-    const timer = setInterval(refreshAll, 2500);
+    const timer = setInterval(refreshAll, 2000);
     return () => clearInterval(timer);
   }, []);
 
@@ -100,6 +123,8 @@ export default function App() {
 
   const navItems: { id: TabId; label: string; icon: React.ReactNode }[] = [
     { id: 'home', label: t.nav.home, icon: <Activity size={16} strokeWidth={1.6} /> },
+    { id: 'wizard', label: t.nav.wizard, icon: <Compass size={16} strokeWidth={1.6} /> },
+    { id: 'diagnostics', label: t.nav.diagnostics, icon: <Stethoscope size={16} strokeWidth={1.6} /> },
     { id: 'desktop', label: t.nav.desktop, icon: <Monitor size={16} strokeWidth={1.6} /> },
     { id: 'vision', label: t.nav.vision, icon: <Eye size={16} strokeWidth={1.6} /> },
     { id: 'browser', label: t.nav.browser, icon: <Globe size={16} strokeWidth={1.6} /> },
@@ -120,6 +145,27 @@ export default function App() {
     }
   };
 
+  const runDiag = async () => {
+    setDiagRunning(true);
+    setErrorMsg(null);
+    try {
+      const rep = await invoke<DiagnosticsReport>('run_diagnostics');
+      setDiag(rep);
+      await refreshAll();
+    } catch (e) {
+      setErrorMsg(String(e));
+    } finally {
+      setDiagRunning(false);
+    }
+  };
+
+  const tunnelDot = (s: string) => {
+    if (s === 'connected') return 'dot-ok';
+    if (s === 'error') return 'dot-err';
+    if (s === 'starting' || s === 'registering' || s === 'reconnecting' || s === 'downloading') return 'dot-warn';
+    return 'dot-err';
+  };
+
   return (
     <div className="app-shell">
       <aside className="sidebar">
@@ -132,7 +178,7 @@ export default function App() {
           <div>
             <div className="brand-title">UnyDesk</div>
             <div className="brand-meta mono">
-              v{dash?.version ?? '1.0.0'} {dash?.is_portable ? '· Portable' : ''}
+              v{dash?.version ?? '1.1.0'} {dash?.is_portable ? '· Portable' : ''}
             </div>
           </div>
         </div>
@@ -164,23 +210,14 @@ export default function App() {
         <header className="topbar">
           <div className="topbar-title">{navItems.find((i) => i.id === tab)?.label}</div>
           <div className="topbar-actions">
-            <button
-              className={`btn ${dash?.agent_state === 'running' ? 'btn-primary' : ''}`}
-              onClick={() => runSafe(() => invoke('set_agent_state', { newState: 'running' }))}
-            >
-              <Play size={13} /> {t.actions.start}
+            <button className="btn btn-primary" onClick={() => runSafe(() => invoke('start_all'))}>
+              <Play size={13} /> {t.actions.startAll}
             </button>
-            <button
-              className="btn"
-              onClick={() => runSafe(() => invoke('set_agent_state', { newState: 'paused' }))}
-            >
+            <button className="btn" onClick={() => runSafe(() => invoke('set_agent_state', { newState: 'paused' }))}>
               <Pause size={13} /> {t.actions.pause}
             </button>
-            <button
-              className="btn"
-              onClick={() => runSafe(() => invoke('set_agent_state', { newState: 'stopped' }))}
-            >
-              <Square size={13} /> {t.actions.stop}
+            <button className="btn" onClick={() => runSafe(() => invoke('stop_all'))}>
+              <Square size={13} /> {t.actions.stopAll}
             </button>
           </div>
         </header>
@@ -191,6 +228,27 @@ export default function App() {
               <div className="row-inline" style={{ justifyContent: 'space-between' }}>
                 <span style={{ color: 'var(--err)' }}>{errorMsg}</span>
                 <button className="btn" onClick={() => setErrorMsg(null)}>OK</button>
+              </div>
+            </div>
+          )}
+
+          {dash?.auth.pending_request && !dash.auth.pending_request.approved_redirect_url && (
+            <div className="panel" style={{ borderColor: 'var(--accent)' }}>
+              <div className="panel-header">
+                <div>
+                  <div className="panel-title">OAuth Authorization Request</div>
+                  <div className="stat-sub mono">
+                    Client: {dash.auth.pending_request.client_name} ({dash.auth.pending_request.client_id})
+                  </div>
+                </div>
+                <div className="row-inline">
+                  <button className="btn btn-primary" onClick={() => runSafe(() => invoke('approve_pairing'))}>
+                    {t.actions.approve}
+                  </button>
+                  <button className="btn btn-danger" onClick={() => runSafe(() => invoke('deny_pairing'))}>
+                    {t.actions.deny}
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -210,25 +268,69 @@ export default function App() {
                   <div className="stat-label">{t.home.mcpStatus}</div>
                   <div className="stat-value">
                     <span className={`status-dot ${dash.mcp_running ? 'dot-ok' : 'dot-err'}`} />
-                    {dash.mcp_running ? 'Active' : 'Stopped'}
+                    {dash.mcp_running ? 'Running' : 'Stopped'}
                   </div>
                   <div className="stat-sub mono">127.0.0.1:{dash.mcp_port}/mcp</div>
                 </div>
                 <div className="panel">
                   <div className="stat-label">{t.home.tunnelStatus}</div>
                   <div className="stat-value">
-                    <span className={`status-dot ${dash.tunnel.state === 'connected' ? 'dot-ok' : dash.tunnel.state === 'error' ? 'dot-err' : 'dot-warn'}`} />
+                    <span className={`status-dot ${tunnelDot(dash.tunnel.state)}`} />
                     {dash.tunnel.state}
                   </div>
-                  <div className="stat-sub mono">{dash.tunnel.hostname || 'not configured'}</div>
+                  <div className="stat-sub mono">
+                    pid={dash.tunnel.owned_pid ?? '-'} · conns={dash.tunnel.registered_connections}
+                  </div>
+                </div>
+                <div className="panel">
+                  <div className="stat-label">{t.home.publicEndpoint}</div>
+                  <div className="stat-value">
+                    <span className={`status-dot ${dash.public_endpoint?.reachable ? 'dot-ok' : dash.public_endpoint ? 'dot-err' : 'dot-warn'}`} />
+                    {dash.public_endpoint ? (dash.public_endpoint.reachable ? 'Healthy' : dash.public_endpoint.error_kind) : 'Unchecked'}
+                  </div>
+                  <div className="stat-sub mono">{dash.tunnel.hostname || 'not set'}</div>
+                </div>
+              </div>
+
+              <div className="grid-4">
+                <div className="panel">
+                  <div className="stat-label">{t.home.oauthStatus}</div>
+                  <div className="stat-value" style={{ fontSize: 15 }}>
+                    <span className={`status-dot ${dash.auth.mcp_verified ? 'dot-ok' : 'dot-accent'}`} />
+                    {dash.auth.stage}
+                  </div>
+                  <div className="stat-sub">{dash.auth.stage_message ?? 'Ready'}</div>
                 </div>
                 <div className="panel">
                   <div className="stat-label">{t.home.clientStatus}</div>
-                  <div className="stat-value">
-                    <span className={`status-dot ${dash.auth.status === 'paired' ? 'dot-ok' : dash.auth.status === 'pending_approval' ? 'dot-accent' : 'dot-warn'}`} />
+                  <div className="stat-value" style={{ fontSize: 15 }}>
+                    <span className={`status-dot ${dash.auth.status === 'paired' ? 'dot-ok' : 'dot-warn'}`} />
                     {dash.auth.status}
                   </div>
-                  <div className="stat-sub mono">{dash.auth.paired_client?.client_name ?? 'awaiting client'}</div>
+                  <div className="stat-sub mono">{dash.auth.paired_client?.client_name ?? 'none'}</div>
+                </div>
+                <div className="panel">
+                  <div className="stat-label">{t.home.mcpSession}</div>
+                  <div className="stat-value" style={{ fontSize: 15 }}>
+                    {dash.auth.active_sessions_count} active
+                  </div>
+                  <div className="stat-sub mono">
+                    last: {dash.auth.paired_client?.last_mcp_method ?? 'none'}
+                  </div>
+                </div>
+                <div className="panel">
+                  <div className="stat-label">Quick Actions</div>
+                  <div className="row-inline" style={{ flexWrap: 'wrap' }}>
+                    <button className="btn" onClick={() => runSafe(() => invoke('check_public_endpoint'))}>
+                      {t.actions.checkConn}
+                    </button>
+                    <button className="btn" onClick={() => runSafe(() => invoke('reconnect_tunnel'))}>
+                      {t.actions.reconnect}
+                    </button>
+                    <button className="btn" onClick={() => { setTab('diagnostics'); runDiag(); }}>
+                      {t.nav.diagnostics}
+                    </button>
+                  </div>
                 </div>
               </div>
 
@@ -236,14 +338,7 @@ export default function App() {
                 <div className="panel">
                   <div className="panel-header">
                     <span className="panel-title">{t.home.chatgptConnect}</span>
-                    {dash.auth.pending_request && (
-                      <button
-                        className="btn btn-primary"
-                        onClick={() => runSafe(() => invoke('approve_pairing'))}
-                      >
-                        {t.actions.approve}
-                      </button>
-                    )}
+                    <button className="btn" onClick={() => setTab('wizard')}>{t.nav.wizard}</button>
                   </div>
                   <div className="stat-label">{t.home.transport}</div>
                   <div className="row-inline">
@@ -266,7 +361,7 @@ export default function App() {
                   </div>
                   <div className="stat-sub">
                     {dash.tunnel.mcp_url
-                      ? 'Use this HTTPS URL in ChatGPT Settings -> Connectors -> Create MCP Connector (OAuth).'
+                      ? 'Add this HTTPS URL in ChatGPT -> Settings -> Connectors -> Create (OAuth).'
                       : t.home.noTunnel}
                   </div>
                 </div>
@@ -275,13 +370,13 @@ export default function App() {
                   <div className="panel-header">
                     <span className="panel-title">{t.home.tunnelSetup}</span>
                     <span className="stat-sub mono">
-                      cloudflared: {dash.tunnel.binary_present ? 'installed' : 'missing'}
+                      cloudflared: {dash.tunnel.binary_present ? (dash.tunnel.binary_version ?? 'installed') : 'missing'}
                     </span>
                   </div>
                   <div className="grid-2">
                     <div className="field">
-                      <label className="field-label">Hostname</label>
-                      <input className="input mono" placeholder="mcp.yourdomain.com" value={cfHost} onChange={(e) => setCfHost(e.target.value)} />
+                      <label className="field-label">Hostname (e.g. unydesk.primegate.kz)</label>
+                      <input className="input mono" placeholder="unydesk.primegate.kz" value={cfHost} onChange={(e) => setCfHost(e.target.value)} />
                     </div>
                     <div className="field">
                       <label className="field-label">Tunnel ID</label>
@@ -289,7 +384,7 @@ export default function App() {
                     </div>
                   </div>
                   <div className="field">
-                    <label className="field-label">Tunnel Token (stored in Windows DPAPI)</label>
+                    <label className="field-label">Tunnel Token (DPAPI encrypted)</label>
                     <input className="input mono" type="password" placeholder="eyJhIjoi..." value={cfToken} onChange={(e) => setCfToken(e.target.value)} />
                   </div>
                   <div className="row-inline">
@@ -312,7 +407,7 @@ export default function App() {
                         {t.home.downloadCf}
                       </button>
                     )}
-                    {dash.tunnel.state !== 'connected' ? (
+                    {dash.tunnel.state !== 'connected' && dash.tunnel.state !== 'registering' ? (
                       <button className="btn btn-primary" onClick={() => runSafe(() => invoke('start_tunnel'))}>
                         {t.home.startTunnel}
                       </button>
@@ -350,13 +445,124 @@ export default function App() {
                     <div className="stat-sub">{dash.workspace.window_count} windows</div>
                   </div>
                   <div>
-                    <div className="stat-label">System Audio</div>
-                    <div className="stat-value mono">{dash.audio.system_audio_enabled ? 'Enabled' : 'Disabled'}</div>
-                    <div className="stat-sub">Cam/Mic: {dash.audio.camera_access}</div>
+                    <div className="stat-label">External Cloudflared</div>
+                    <div className="stat-value mono">{dash.tunnel.external_cloudflared_services.length}</div>
+                    <div className="stat-sub">Isolated child mode (no conflict)</div>
                   </div>
                 </div>
               </div>
             </>
+          )}
+
+          {tab === 'wizard' && dash && (
+            <div className="panel">
+              <div className="panel-title">Пошаговый мастер настройки / Setup Wizard</div>
+              <table className="table">
+                <thead>
+                  <tr><th>Шаг</th><th>Статус</th><th>Действие</th></tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>1. Система и локальный MCP (127.0.0.1:{dash.mcp_port})</td>
+                    <td className="mono">{dash.mcp_running ? 'OK' : 'Stopped'}</td>
+                    <td>
+                      {!dash.mcp_running && (
+                        <button className="btn btn-primary" onClick={() => runSafe(() => invoke('start_mcp_server'))}>Start MCP</button>
+                      )}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>2. Наличие cloudflared.exe</td>
+                    <td className="mono">{dash.tunnel.binary_present ? (dash.tunnel.binary_version ?? 'OK') : 'Missing'}</td>
+                    <td>
+                      {!dash.tunnel.binary_present && (
+                        <button className="btn btn-primary" onClick={() => runSafe(() => invoke('download_cloudflared'))}>{t.home.downloadCf}</button>
+                      )}
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>3. Публичный hostname и Tunnel Token</td>
+                    <td className="mono">{dash.tunnel.hostname && dash.tunnel.has_token ? dash.tunnel.hostname : 'Configure below'}</td>
+                    <td>
+                      <button className="btn" onClick={() => setTab('home')}>Configure on Home</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>4. Подключение Cloudflare Tunnel</td>
+                    <td className="mono">{dash.tunnel.state} (conns={dash.tunnel.registered_connections})</td>
+                    <td>
+                      <button className="btn btn-primary" onClick={() => runSafe(() => invoke('start_tunnel'))}>{t.home.startTunnel}</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>5. Проверка DNS и HTTPS Endpoint</td>
+                    <td className="mono">{dash.public_endpoint ? dash.public_endpoint.diagnosis : 'Not tested'}</td>
+                    <td>
+                      <button className="btn" onClick={() => runSafe(() => invoke('check_public_endpoint'))}>{t.actions.checkConn}</button>
+                    </td>
+                  </tr>
+                  <tr>
+                    <td>6. Подключение ChatGPT и OAuth-сопряжение</td>
+                    <td className="mono">{dash.auth.stage}</td>
+                    <td>
+                      {dash.auth.pending_request && !dash.auth.pending_request.approved_redirect_url && (
+                        <button className="btn btn-primary" onClick={() => runSafe(() => invoke('approve_pairing'))}>{t.actions.approve}</button>
+                      )}
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          )}
+
+          {tab === 'diagnostics' && (
+            <div className="panel">
+              <div className="panel-header">
+                <span className="panel-title">System, Tunnel & OAuth Diagnostics</span>
+                <div className="row-inline">
+                  <button className="btn btn-primary" disabled={diagRunning} onClick={runDiag}>
+                    <RefreshCw size={13} /> {diagRunning ? 'Checking...' : t.actions.checkAll}
+                  </button>
+                  {diag && (
+                    <button
+                      className="btn"
+                      onClick={() => {
+                        navigator.clipboard.writeText(diag.plain_text_report);
+                        setDiagCopied(true);
+                        setTimeout(() => setDiagCopied(false), 1800);
+                      }}
+                    >
+                      {diagCopied ? <Check size={13} /> : <Copy size={13} />}
+                      {diagCopied ? t.actions.copied : t.actions.copyReport}
+                    </button>
+                  )}
+                </div>
+              </div>
+              {diag ? (
+                <table className="table">
+                  <thead>
+                    <tr><th>Check</th><th>Status</th><th>Summary & Remediation</th></tr>
+                  </thead>
+                  <tbody>
+                    {diag.items.map((it) => (
+                      <tr key={it.id}>
+                        <td>{it.name}</td>
+                        <td className="mono">
+                          <span className={`status-dot ${it.status === 'ok' ? 'dot-ok' : it.status === 'warn' ? 'dot-warn' : 'dot-err'}`} />
+                          {it.status.toUpperCase()}
+                        </td>
+                        <td>
+                          <div>{it.summary}</div>
+                          {it.remediation && <div className="stat-sub">Fix: {it.remediation}</div>}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              ) : (
+                <div className="stat-sub">Click "{t.actions.checkAll}" to run full diagnostics (DNS, TLS, Cloudflare, OAuth, local port, DPAPI).</div>
+              )}
+            </div>
           )}
 
           {tab === 'desktop' && (
@@ -529,11 +735,12 @@ export default function App() {
             <div className="grid-2">
               <div className="panel">
                 <div className="panel-title">Trusted Client Pairing</div>
+                <div className="stat-sub">Stage: <span className="mono">{dash.auth.stage}</span></div>
                 <div className="stat-sub">{t.security.bindingId}: <span className="mono">{dash.auth.paired_client?.binding_id ?? 'none'}</span></div>
                 <div className="stat-sub">{t.security.clientName}: <span className="mono">{dash.auth.paired_client?.client_name ?? 'none'}</span></div>
                 <div className="stat-sub">{t.security.activeSessions}: <span className="mono">{dash.auth.active_sessions_count}</span></div>
                 <div className="row-inline" style={{ marginTop: 8 }}>
-                  {dash.auth.pending_request && (
+                  {dash.auth.pending_request && !dash.auth.pending_request.approved_redirect_url && (
                     <button className="btn btn-primary" onClick={() => runSafe(() => invoke('approve_pairing'))}>{t.actions.approve}</button>
                   )}
                   <button className="btn btn-danger" onClick={() => runSafe(() => invoke('reset_binding'))}>
@@ -572,7 +779,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div className="mono">Current: v{updStatus?.current_version ?? dash?.version ?? '1.0.0'}</div>
+              <div className="mono">Current: v{updStatus?.current_version ?? dash?.version ?? '1.1.0'}</div>
               <div className="stat-sub">
                 {updStatus?.available_version
                   ? `Available: v${updStatus.available_version.version}`
@@ -583,7 +790,7 @@ export default function App() {
 
           {tab === 'settings' && cfg && (
             <div className="panel">
-              <div className="panel-title">Settings</div>
+              <div className="panel-title">Settings & Autostart</div>
               <div className="grid-2">
                 <div className="field">
                   <label className="field-label">Language</label>
@@ -608,11 +815,32 @@ export default function App() {
                   <input className="input mono" type="number" value={cfg.command_timeout_secs} onChange={(e) => setCfg({ ...cfg, command_timeout_secs: Number(e.target.value) })} />
                 </div>
               </div>
-              <div className="row-inline" style={{ marginTop: 8 }}>
+              <div className="row-inline" style={{ flexWrap: 'wrap', gap: 16, marginTop: 8 }}>
+                <label className="row-inline">
+                  <input type="checkbox" checked={cfg.autostart} onChange={(e) => setCfg({ ...cfg, autostart: e.target.checked })} />
+                  <span>Start UnyDesk with Windows</span>
+                </label>
+                <label className="row-inline">
+                  <input type="checkbox" checked={cfg.auto_start_mcp} onChange={(e) => setCfg({ ...cfg, auto_start_mcp: e.target.checked })} />
+                  <span>Auto-start MCP Server</span>
+                </label>
+                <label className="row-inline">
+                  <input type="checkbox" checked={cfg.auto_start_tunnel} onChange={(e) => setCfg({ ...cfg, auto_start_tunnel: e.target.checked })} />
+                  <span>Auto-start Cloudflare Tunnel</span>
+                </label>
                 <label className="row-inline">
                   <input type="checkbox" checked={cfg.minimize_to_tray} onChange={(e) => setCfg({ ...cfg, minimize_to_tray: e.target.checked })} />
                   <span>Minimize to system tray on close</span>
                 </label>
+              </div>
+              <div className="row-inline" style={{ marginTop: 8 }}>
+                <div className="field" style={{ width: 180 }}>
+                  <label className="field-label">Local MCP Port (must match Cloudflare route)</label>
+                  <input className="input mono" value={portInput} onChange={(e) => setPortInput(e.target.value)} />
+                </div>
+                <button className="btn" style={{ marginTop: 20 }} onClick={() => runSafe(() => invoke('set_mcp_port', { port: Number(portInput) }))}>
+                  Apply Port
+                </button>
               </div>
               <div>
                 <button className="btn btn-primary" onClick={() => runSafe(async () => setCfg(await invoke('save_config', { config: cfg })))}>

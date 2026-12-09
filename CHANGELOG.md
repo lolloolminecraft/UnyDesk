@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.1.0] - 2026-12-08
+### Fixed & Improved
+- **OAuth 2.1 + PKCE Pairing**: Fixed incomplete pairing where browser remained waiting after approval; added `/oauth/authorize/status` polling and automatic redirect back to ChatGPT `redirect_uri` with `code` and `state`.
+- **OAuth Discovery & Token Endpoint**: Added `/.well-known/oauth-protected-resource/mcp`, external HTTPS metadata URLs, JSON/Form/Basic Auth support on `/oauth/token`, `grant_type=refresh_token`, `Mcp-Session-Id`, `DELETE /mcp`, and DPAPI persistence of active sessions across restarts/reboots.
+- **Cloudflare Tunnel**: Runs strictly as an owned child process (`cloudflared tunnel --no-autoupdate run`) with `TUNNEL_TOKEN` env, avoiding conflicts with existing system Cloudflared services. Added `stderr` registration tracking (`Registering` -> `Connected`), exponential backoff auto-reconnect, hostname normalization/validation (blocks `.mcp`/`.local`), and HTTP 530 (1033) / 502 / DNS / TLS diagnosis.
+- **Autostart & Migration**: Added Windows `HKCU\...\Run` autostart sync, `auto_start_mcp` / `auto_start_tunnel` options, and automatic `config.json` v1.0.0 -> v2 migration with `.v1.bak` backup.
+- **UI**: Added Setup Wizard (`Мастер настройки`), Diagnostics (`Диагностика` with `Проверить всё` and secret-free report export), and per-component live statuses on Home.
+
 ## [1.0.0] - 2026-12-07
 ### Added
 - Rust core (`unydesk-core`) with Windows DPAPI secret storage, Job Object child lifecycle (`KILL_ON_JOB_CLOSE`), telemetry, and structured `UNY-*` error system (`ERROR_CODES.txt`).

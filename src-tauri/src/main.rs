@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod diagnostics;
+
+use diagnostics::{run_full_diagnostics, DiagnosticsReport};
 use parking_lot::Mutex;
 use serde::Serialize;
 use std::sync::Arc;
@@ -14,7 +17,7 @@ use unydesk_browser::{BrowserManager, BrowserStatus};
 use unydesk_cli::{CliManager, CliSessionRecord, DiscoveredCli};
 use unydesk_core::{AgentRunState, AppConfig, AppContext, LogEntry, SystemMetrics};
 use unydesk_mcp::{McpServerHandle, McpServices};
-use unydesk_tunnel::{TunnelManager, TunnelStatus};
+use unydesk_tunnel::{PublicEndpointCheck, TunnelManager, TunnelStatus};
 use unydesk_updater::{ReleaseInfo, UpdateManager, UpdateStatus};
 use unydesk_vision::{VisionCaptureRecord, VisionManager};
 use unydesk_workspace::{WindowInfo, WorkspaceManager, WorkspaceStatus};
@@ -22,6 +25,7 @@ use unydesk_workspace::{WindowInfo, WorkspaceManager, WorkspaceStatus};
 struct AppState {
     services: Arc<McpServices>,
     mcp_handle: Mutex<Option<McpServerHandle>>,
+    last_public_check: Mutex<Option<PublicEndpointCheck>>,
 }
 
 impl AppState {
@@ -47,6 +51,7 @@ struct DashboardState {
     mcp_running: bool,
     mcp_port: u16,
     tunnel: TunnelStatus,
+    public_endpoint: Option<PublicEndpointCheck>,
     auth: AuthPublicState,
     workspace: WorkspaceStatus,
     audio: AudioStatus,
@@ -66,6 +71,7 @@ fn get_dashboard_state(state: State<Arc<AppState>>) -> DashboardState {
         mcp_running,
         mcp_port,
         tunnel: svc.tunnel.status(),
+        public_endpoint: state.last_public_check.lock().clone(),
         auth: svc.auth.public_state(),
         workspace: svc.workspace.status(),
         audio: svc.audio.status(),
@@ -106,6 +112,49 @@ fn stop_mcp_server(state: State<Arc<AppState>>) {
 }
 
 #[tauri::command]
+async fn set_mcp_port(state: State<'_, Arc<AppState>>, port: u16) -> Result<u16, String> {
+    if port < 1024 {
+        return Err("Port must be >= 1024".to_string());
+    }
+    if let Some(h) = state.mcp_handle.lock().take() {
+        h.stop();
+    }
+    {
+        let mut cfg = state.services.ctx.config.lock();
+        cfg.tunnel.local_mcp_port = port;
+        cfg.save(&state.services.ctx.paths.config_file).map_err(|e| e.to_string())?;
+    }
+    let handle = unydesk_mcp::start_http_server(state.services.clone(), port)
+        .await
+        .map_err(|e| e.to_string())?;
+    let actual = handle.bind_addr.port();
+    *state.mcp_handle.lock() = Some(handle);
+    Ok(actual)
+}
+
+#[tauri::command]
+async fn start_all(state: State<'_, Arc<AppState>>) -> Result<(), String> {
+    *state.services.ctx.agent_state.lock() = AgentRunState::Running;
+    if state.mcp_handle.lock().is_none() {
+        let port = state.services.ctx.config.lock().tunnel.local_mcp_port;
+        let handle = unydesk_mcp::start_http_server(state.services.clone(), port)
+            .await
+            .map_err(|e| e.to_string())?;
+        *state.mcp_handle.lock() = Some(handle);
+    }
+    let tun = state.services.tunnel.status();
+    if tun.has_token && !tun.hostname.is_empty() {
+        state.services.tunnel.start().await.map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn stop_all(state: State<Arc<AppState>>) {
+    state.shutdown_all();
+}
+
+#[tauri::command]
 fn configure_tunnel(
     state: State<Arc<AppState>>,
     tunnel_id: String,
@@ -133,7 +182,6 @@ async fn download_cloudflared(state: State<'_, Arc<AppState>>) -> Result<TunnelS
 
 #[tauri::command]
 async fn start_tunnel(state: State<'_, Arc<AppState>>) -> Result<TunnelStatus, String> {
-    // Ensure local MCP server is running before starting tunnel
     if state.mcp_handle.lock().is_none() {
         let port = state.services.ctx.config.lock().tunnel.local_mcp_port;
         let handle = unydesk_mcp::start_http_server(state.services.clone(), port)
@@ -157,6 +205,19 @@ fn stop_tunnel(state: State<Arc<AppState>>) -> TunnelStatus {
 }
 
 #[tauri::command]
+async fn reconnect_tunnel(state: State<'_, Arc<AppState>>) -> Result<TunnelStatus, String> {
+    state.services.tunnel.stop();
+    tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+    state
+        .services
+        .tunnel
+        .start()
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(state.services.tunnel.status())
+}
+
+#[tauri::command]
 async fn verify_tunnel(state: State<'_, Arc<AppState>>) -> Result<bool, String> {
     state
         .services
@@ -167,14 +228,42 @@ async fn verify_tunnel(state: State<'_, Arc<AppState>>) -> Result<bool, String> 
 }
 
 #[tauri::command]
+async fn check_public_endpoint(state: State<'_, Arc<AppState>>) -> Result<PublicEndpointCheck, String> {
+    let chk = state.services.tunnel.check_public_endpoint().await;
+    *state.last_public_check.lock() = Some(chk.clone());
+    Ok(chk)
+}
+
+#[tauri::command]
+async fn run_diagnostics(state: State<'_, Arc<AppState>>) -> Result<DiagnosticsReport, String> {
+    let mcp_running = state.mcp_handle.lock().is_some();
+    let mcp_port = state.services.ctx.config.lock().tunnel.local_mcp_port;
+    let rep = run_full_diagnostics(&state.services, mcp_running, mcp_port).await;
+    Ok(rep)
+}
+
+#[tauri::command]
 fn approve_pairing(state: State<Arc<AppState>>) -> Result<AuthPublicState, String> {
     state
         .services
         .auth
         .approve_pending_pairing()
         .map_err(|e| e.to_string())?;
-    state.services.ctx.log("info", "AUTH", "User approved client pairing", None);
+    state.services.ctx.log("info", "AUTH", "User approved client pairing; authorization code issued", None);
     Ok(state.services.auth.public_state())
+}
+
+#[tauri::command]
+fn deny_pairing(state: State<Arc<AppState>>) -> AuthPublicState {
+    state.services.auth.deny_pending_pairing();
+    state.services.ctx.log("warn", "AUTH", "User denied pending pairing request", None);
+    state.services.auth.public_state()
+}
+
+#[tauri::command]
+fn clear_pending_pairing(state: State<Arc<AppState>>) -> AuthPublicState {
+    state.services.auth.clear_pending_pairing();
+    state.services.auth.public_state()
 }
 
 #[tauri::command]
@@ -382,6 +471,7 @@ fn save_config(state: State<Arc<AppState>>, config: AppConfig) -> Result<AppConf
     config
         .save(&state.services.ctx.paths.config_file)
         .map_err(|e| e.to_string())?;
+    let _ = unydesk_core::sync_windows_autostart(config.autostart, state.services.ctx.paths.is_portable);
     *state.services.ctx.config.lock() = config.clone();
     state.services.ctx.log("info", "CORE", "Configuration updated", None);
     Ok(config)
@@ -420,7 +510,6 @@ fn build_services() -> Arc<McpServices> {
 fn main() {
     let services = build_services();
 
-    // Headless STDIO MCP mode for local CLI/agent invocation
     if std::env::args().any(|a| a == "--stdio") {
         let rt = tokio::runtime::Runtime::new().unwrap();
         rt.block_on(unydesk_mcp::run_stdio_server(services));
@@ -430,14 +519,33 @@ fn main() {
     let app_state = Arc::new(AppState {
         services: services.clone(),
         mcp_handle: Mutex::new(None),
+        last_public_check: Mutex::new(None),
     });
 
-    // Auto-start local MCP HTTP server on launch
+    // Auto-start MCP HTTP server & configured Cloudflare Tunnel cleanly on launch
     let init_state = app_state.clone();
     tauri::async_runtime::spawn(async move {
-        let port = init_state.services.ctx.config.lock().tunnel.local_mcp_port;
-        if let Ok(h) = unydesk_mcp::start_http_server(init_state.services.clone(), port).await {
-            *init_state.mcp_handle.lock() = Some(h);
+        let (auto_mcp, auto_tun, port) = {
+            let c = init_state.services.ctx.config.lock();
+            (c.auto_start_mcp, c.auto_start_tunnel, c.tunnel.local_mcp_port)
+        };
+        if auto_mcp {
+            match unydesk_mcp::start_http_server(init_state.services.clone(), port).await {
+                Ok(h) => {
+                    *init_state.mcp_handle.lock() = Some(h);
+                }
+                Err(e) => {
+                    init_state.services.ctx.log("error", "MCP", "Auto-start MCP failed", Some(e.to_string()));
+                }
+            }
+        }
+        if auto_tun {
+            let st = init_state.services.tunnel.status();
+            if st.has_token && !st.hostname.is_empty() {
+                if let Err(e) = init_state.services.tunnel.start().await {
+                    init_state.services.ctx.log("warn", "CF", "Auto-start tunnel skipped/failed", Some(e.to_string()));
+                }
+            }
         }
     });
 
@@ -509,12 +617,20 @@ fn main() {
             set_agent_state,
             start_mcp_server,
             stop_mcp_server,
+            set_mcp_port,
+            start_all,
+            stop_all,
             configure_tunnel,
             download_cloudflared,
             start_tunnel,
             stop_tunnel,
+            reconnect_tunnel,
             verify_tunnel,
+            check_public_endpoint,
+            run_diagnostics,
             approve_pairing,
+            deny_pairing,
+            clear_pending_pairing,
             pair_direct,
             reset_binding,
             ws_start,

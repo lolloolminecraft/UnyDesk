@@ -9,6 +9,12 @@ pub enum Language {
     En,
 }
 
+impl Default for Language {
+    fn default() -> Self {
+        Self::Ru
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Theme {
@@ -16,7 +22,14 @@ pub enum Theme {
     Light,
 }
 
+impl Default for Theme {
+    fn default() -> Self {
+        Self::Dark
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct TunnelConfig {
     pub enabled: bool,
     pub tunnel_id: String,
@@ -36,10 +49,14 @@ impl Default for TunnelConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppConfig {
+    pub config_version: u32,
     pub language: Language,
     pub theme: Theme,
     pub autostart: bool,
+    pub auto_start_mcp: bool,
+    pub auto_start_tunnel: bool,
     pub minimize_to_tray: bool,
     pub workspace_dirs: Vec<String>,
     pub capture_fps: u8,
@@ -58,9 +75,12 @@ impl Default for AppConfig {
     fn default() -> Self {
         let user_profile = std::env::var("USERPROFILE").unwrap_or_else(|_| "C:\\Users".to_string());
         Self {
+            config_version: 2,
             language: Language::Ru,
             theme: Theme::Dark,
             autostart: false,
+            auto_start_mcp: true,
+            auto_start_tunnel: true,
             minimize_to_tray: true,
             workspace_dirs: vec![user_profile],
             capture_fps: 2,
@@ -95,7 +115,7 @@ impl AppConfig {
                 true,
             )
         })?;
-        serde_json::from_str(&raw).map_err(|e| {
+        let mut cfg: Self = serde_json::from_str(&raw).map_err(|e| {
             UnyError::new(
                 ErrorCode::CoreConfigLoadFailed,
                 Severity::Error,
@@ -105,7 +125,19 @@ impl AppConfig {
                 "Restore config.json from backup or delete it to regenerate defaults",
                 false,
             )
-        })
+        })?;
+
+        // Seamless migration from v1.0.0 config (config_version < 2)
+        if cfg.config_version < 2 {
+            let bak = path.with_extension("json.v1.bak");
+            if !bak.exists() {
+                let _ = std::fs::copy(path, &bak);
+            }
+            cfg.config_version = 2;
+            let _ = cfg.save(path);
+        }
+
+        Ok(cfg)
     }
 
     pub fn save(&self, path: &Path) -> UnyResult<()> {

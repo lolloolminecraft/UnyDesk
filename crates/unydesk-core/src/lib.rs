@@ -1,3 +1,4 @@
+pub mod autostart;
 pub mod config;
 pub mod error;
 pub mod job;
@@ -5,6 +6,7 @@ pub mod paths;
 pub mod secrets;
 pub mod telemetry;
 
+pub use autostart::{is_windows_autostart_enabled, sync_windows_autostart};
 pub use config::{AppConfig, Language, Theme, TunnelConfig};
 pub use error::{ErrorCode, Severity, UnyError, UnyResult};
 pub use job::JobGuard;

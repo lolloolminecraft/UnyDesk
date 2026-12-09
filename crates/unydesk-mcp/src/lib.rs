@@ -102,11 +102,13 @@ pub async fn start_http_server(
     let app = Router::new()
         .route("/health", get(handle_health))
         .route("/.well-known/oauth-protected-resource", get(handle_protected_resource))
+        .route("/.well-known/oauth-protected-resource/mcp", get(handle_protected_resource))
         .route("/.well-known/oauth-authorization-server", get(handle_auth_server_meta))
         .route("/oauth/register", post(handle_oauth_register))
         .route("/oauth/authorize", get(handle_oauth_authorize))
+        .route("/oauth/authorize/status", get(handle_oauth_authorize_status))
         .route("/oauth/token", post(handle_oauth_token))
-        .route("/mcp", post(handle_mcp_post).get(handle_mcp_get))
+        .route("/mcp", post(handle_mcp_post).get(handle_mcp_get).delete(handle_mcp_delete))
         .layer(CorsLayer::permissive())
         .with_state(services.clone());
 
@@ -160,8 +162,16 @@ fn base_public_url(svc: &McpServices, headers: &HeaderMap) -> String {
     if !host_cfg.is_empty() {
         return format!("https://{host_cfg}");
     }
-    if let Some(h) = headers.get("host").and_then(|v| v.to_str().ok()) {
-        return format!("http://{h}");
+    let proto = headers
+        .get("x-forwarded-proto")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("http");
+    if let Some(h) = headers
+        .get("x-forwarded-host")
+        .or_else(|| headers.get("host"))
+        .and_then(|v| v.to_str().ok())
+    {
+        return format!("{proto}://{h}");
     }
     format!("http://127.0.0.1:{}", svc.ctx.config.lock().tunnel.local_mcp_port)
 }
@@ -174,7 +184,8 @@ async fn handle_protected_resource(
     Json(json!({
         "resource": format!("{base}/mcp"),
         "authorization_servers": [base],
-        "bearer_methods_supported": ["header"]
+        "bearer_methods_supported": ["header"],
+        "scopes_supported": ["mcp:tools"]
     }))
 }
 
@@ -191,7 +202,8 @@ async fn handle_auth_server_meta(
         "response_types_supported": ["code"],
         "grant_types_supported": ["authorization_code", "refresh_token"],
         "code_challenge_methods_supported": ["S256"],
-        "token_endpoint_auth_methods_supported": ["none", "client_secret_post"]
+        "token_endpoint_auth_methods_supported": ["none", "client_secret_post", "client_secret_basic"],
+        "scopes_supported": ["mcp:tools"]
     }))
 }
 
@@ -234,19 +246,34 @@ async fn handle_oauth_authorize(
     let state = q.get("state").cloned().unwrap_or_default();
     let code_challenge = q.get("code_challenge").cloned().unwrap_or_default();
     let code_challenge_method = q.get("code_challenge_method").cloned().unwrap_or_else(|| "S256".to_string());
+    let resource = q.get("resource").cloned();
 
-    if let Err(e) = svc.auth.start_authorization(
+    let req = match svc.auth.start_authorization(
         client_id.clone(),
         "ChatGPT".to_string(),
         redirect_uri.clone(),
         state.clone(),
         code_challenge,
         code_challenge_method,
+        resource,
     ) {
-        return (StatusCode::FORBIDDEN, Html(format!("<h3>UnyDesk Pairing Rejected</h3><p>{}</p>", e.message))).into_response();
-    }
+        Ok(r) => r,
+        Err(e) => {
+            svc.ctx.log("warn", "AUTH", "Authorization request rejected", Some(e.to_string()));
+            return (
+                StatusCode::FORBIDDEN,
+                Html(format!(
+                    "<!doctype html><html><body style='font-family:Segoe UI,sans-serif;background:#0d0f12;color:#eef0f3;padding:40px'>\
+                    <h2>UnyDesk — Pairing Rejected</h2><p>{}</p><p style='color:#9ca3af'>{}</p></body></html>",
+                    e.message, e.remediation
+                )),
+            )
+                .into_response();
+        }
+    };
 
-    // If user approves in UI within 90s, redirect; otherwise show clear status page.
+    svc.ctx.log("info", "AUTH", format!("OAuth authorization requested by client_id={client_id}"), None);
+
     if q.get("auto_poll").map(|v| v == "1").unwrap_or(false) {
         if let Ok((ruri, code, st)) = svc.auth.approve_pending_pairing() {
             let sep = if ruri.contains('?') { '&' } else { '?' };
@@ -254,47 +281,187 @@ async fn handle_oauth_authorize(
         }
     }
 
-    Html(format!(
-        "<html><body style='font-family:Segoe UI,sans-serif;background:#0d0f12;color:#e5e7eb;padding:40px'>\
-        <h2>UnyDesk — Pairing Request</h2>\
-        <p>Approve this connection in the <b>UnyDesk</b> desktop app (Security / Home tab).</p>\
-        <p>Client ID: <code>{client_id}</code></p>\
-        </body></html>"
-    ))
-    .into_response()
+    let request_id = req.request_id;
+    let html = format!(
+        r#"<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<title>UnyDesk — Authorization</title>
+<style>
+  body {{ font-family: "Segoe UI", sans-serif; background: #0d0f12; color: #eef0f3; margin: 0; display: grid; place-items: center; min-height: 100vh; }}
+  .card {{ background: #14171c; border: 1px solid rgba(255,255,255,0.1); border-radius: 10px; padding: 28px 32px; max-width: 460px; width: 90%; }}
+  h2 {{ margin: 0 0 8px 0; font-size: 18px; }}
+  p {{ margin: 8px 0; color: #9ca3af; font-size: 13.5px; line-height: 1.5; }}
+  .status {{ margin-top: 16px; padding: 10px 12px; border-radius: 6px; background: #1b1f26; border: 1px solid rgba(255,255,255,0.08); font-size: 13px; }}
+  code {{ font-family: Consolas, monospace; color: #93c5fd; }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <h2>UnyDesk — Approve Connection</h2>
+    <p>Open the <strong>UnyDesk</strong> desktop application on your Windows PC and click <strong>Approve pairing</strong> (Подтвердить сопряжение).</p>
+    <p>Client ID: <code>{client_id}</code></p>
+    <div id="status" class="status">Waiting for your confirmation in UnyDesk...</div>
+  </div>
+<script>
+(function() {{
+  const reqId = "{request_id}";
+  const statusEl = document.getElementById("status");
+  let ticks = 0;
+  async function poll() {{
+    ticks++;
+    if (ticks > 300) {{
+      statusEl.textContent = "Timed out waiting for confirmation. Please retry in ChatGPT.";
+      return;
+    }}
+    try {{
+      const res = await fetch("/oauth/authorize/status?request_id=" + encodeURIComponent(reqId), {{ cache: "no-store" }});
+      const data = await res.json();
+      if (data.status === "approved" && data.redirect_url) {{
+        statusEl.textContent = "Approved! Redirecting back to ChatGPT...";
+        window.location.replace(data.redirect_url);
+        return;
+      }}
+      if (data.status === "denied" && data.redirect_url) {{
+        statusEl.textContent = "Denied by user. Redirecting...";
+        window.location.replace(data.redirect_url);
+        return;
+      }}
+      if (data.status === "expired" || data.status === "not_found") {{
+        statusEl.textContent = "Authorization request expired or cancelled. Please retry in ChatGPT.";
+        return;
+      }}
+    }} catch (e) {{}}
+    setTimeout(poll, 1000);
+  }}
+  poll();
+}})();
+</script>
+</body>
+</html>"#
+    );
+
+    Html(html).into_response()
 }
 
-#[derive(Deserialize)]
+async fn handle_oauth_authorize_status(
+    State(svc): State<Arc<McpServices>>,
+    Query(q): Query<HashMap<String, String>>,
+) -> Json<Value> {
+    let req_id = q.get("request_id").map(|s| s.as_str()).unwrap_or("");
+    Json(svc.auth.check_authorization_status(req_id))
+}
+
+#[derive(Deserialize, Default)]
 struct TokenReq {
+    #[serde(default)]
+    grant_type: String,
     code: Option<String>,
     client_id: Option<String>,
+    redirect_uri: Option<String>,
     code_verifier: Option<String>,
+    refresh_token: Option<String>,
 }
 
 async fn handle_oauth_token(
     State(svc): State<Arc<McpServices>>,
-    axum::Form(form): axum::Form<TokenReq>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
 ) -> Response {
-    let code = form.code.unwrap_or_default();
-    let client_id = form.client_id.unwrap_or_default();
-    let verifier = form.code_verifier.unwrap_or_default();
+    let ct = headers
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_lowercase();
 
-    match svc.auth.exchange_code(&code, &client_id, &verifier) {
-        Ok((access_token, refresh_token, expires_in)) => (
-            StatusCode::OK,
-            Json(json!({
-                "access_token": access_token,
-                "token_type": "Bearer",
-                "expires_in": expires_in,
-                "refresh_token": refresh_token
-            })),
-        )
-            .into_response(),
-        Err(e) => (
-            StatusCode::UNAUTHORIZED,
-            Json(json!({ "error": "invalid_grant", "error_description": e.message })),
-        )
-            .into_response(),
+    let mut req: TokenReq = if ct.contains("application/json") {
+        serde_json::from_slice(&body).unwrap_or_default()
+    } else {
+        let mut map: HashMap<String, String> = HashMap::new();
+        for (k, v) in url::form_urlencoded::parse(&body) {
+            map.insert(k.into_owned(), v.into_owned());
+        }
+        TokenReq {
+            grant_type: map.remove("grant_type").unwrap_or_default(),
+            code: map.remove("code"),
+            client_id: map.remove("client_id"),
+            redirect_uri: map.remove("redirect_uri"),
+            code_verifier: map.remove("code_verifier"),
+            refresh_token: map.remove("refresh_token"),
+        }
+    };
+
+    // Support client_secret_basic Authorization header
+    if req.client_id.as_deref().unwrap_or("").is_empty() {
+        if let Some(basic) = headers
+            .get("authorization")
+            .and_then(|v| v.to_str().ok())
+            .and_then(|s| s.strip_prefix("Basic "))
+        {
+            use base64::{engine::general_purpose::STANDARD, Engine as _};
+            if let Ok(decoded) = STANDARD.decode(basic.trim()) {
+                if let Ok(pair) = String::from_utf8(decoded) {
+                    if let Some((cid, _)) = pair.split_once(':') {
+                        req.client_id = Some(cid.to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    if req.grant_type == "refresh_token" {
+        let rt = req.refresh_token.unwrap_or_default();
+        return match svc.auth.refresh_access_token(&rt, req.client_id.as_deref()) {
+            Ok((access_token, refresh_token, expires_in)) => {
+                svc.ctx.log("info", "AUTH", "Refreshed OAuth access token", None);
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": access_token,
+                        "token_type": "Bearer",
+                        "expires_in": expires_in,
+                        "refresh_token": refresh_token
+                    })),
+                )
+                    .into_response()
+            }
+            Err(e) => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_grant", "error_description": e.message })),
+            )
+                .into_response(),
+        };
+    }
+
+    let code = req.code.unwrap_or_default();
+    let verifier = req.code_verifier.unwrap_or_default();
+
+    match svc
+        .auth
+        .exchange_code(&code, req.client_id.as_deref(), req.redirect_uri.as_deref(), &verifier)
+    {
+        Ok((access_token, refresh_token, expires_in)) => {
+            svc.ctx.log("info", "AUTH", "Issued OAuth access token via code exchange", None);
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "access_token": access_token,
+                    "token_type": "Bearer",
+                    "expires_in": expires_in,
+                    "refresh_token": refresh_token
+                })),
+            )
+                .into_response()
+        }
+        Err(e) => {
+            svc.ctx.log("warn", "AUTH", "OAuth token exchange failed", Some(e.to_string()));
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_grant", "error_description": e.message })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -303,6 +470,13 @@ async fn handle_mcp_get(State(svc): State<Arc<McpServices>>, headers: HeaderMap)
         return resp;
     }
     (StatusCode::METHOD_NOT_ALLOWED, "Use POST /mcp for Streamable HTTP JSON-RPC").into_response()
+}
+
+async fn handle_mcp_delete(State(svc): State<Arc<McpServices>>, headers: HeaderMap) -> Response {
+    if let Err(resp) = authenticate_headers(&svc, &headers) {
+        return resp;
+    }
+    (StatusCode::OK, Json(json!({ "closed": true }))).into_response()
 }
 
 #[axum::debug_handler]
@@ -315,6 +489,7 @@ async fn handle_mcp_post(
         return resp;
     }
 
+    let method = req.method.clone();
     let state = *svc.ctx.agent_state.lock();
     if state != AgentRunState::Running && req.method == "tools/call" {
         let resp = JsonRpcResponse::err(
@@ -326,8 +501,25 @@ async fn handle_mcp_post(
         return (StatusCode::OK, Json(resp)).into_response();
     }
 
+    let is_init = method == "initialize";
     let resp = dispatch_rpc(&svc, req).await;
-    (StatusCode::OK, Json(resp)).into_response()
+    svc.auth.mark_mcp_verified(&method);
+
+    if is_init {
+        let sess_id = headers
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.to_string())
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        (
+            StatusCode::OK,
+            [("Mcp-Session-Id", sess_id)],
+            Json(resp),
+        )
+            .into_response()
+    } else {
+        (StatusCode::OK, Json(resp)).into_response()
+    }
 }
 
 fn authenticate_headers(svc: &McpServices, headers: &HeaderMap) -> Result<(), Response> {
@@ -344,7 +536,7 @@ fn authenticate_headers(svc: &McpServices, headers: &HeaderMap) -> Result<(), Re
             StatusCode::UNAUTHORIZED,
             [(
                 "WWW-Authenticate",
-                format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource\""),
+                format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\""),
             )],
             Json(json!({ "error": "UNY-AUTH-0001", "message": "Missing Bearer token" })),
         )
@@ -357,7 +549,7 @@ fn authenticate_headers(svc: &McpServices, headers: &HeaderMap) -> Result<(), Re
             StatusCode::UNAUTHORIZED,
             [(
                 "WWW-Authenticate",
-                format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource\""),
+                format!("Bearer resource_metadata=\"{base}/.well-known/oauth-protected-resource/mcp\""),
             )],
             Json(json!(e)),
         )
