@@ -1,0 +1,3 @@
+# Local media tools
+
+Run Install-MediaTools.cmd from the application directory or Start menu. The installer also offers an optional media-tools download. It verifies pinned SHA-256 hashes for FFmpeg (Gyan Windows builds), whisper.cpp and the multilingual tiny model. Download size is approximately 206 MB. Existing different binaries are not overwritten. Installed mode uses %LOCALAPPDATA%/UnyDesk/bin; portable mode uses data/bin next to the executable. Third-party packages are downloaded separately; consult their upstream licenses. Speech processing is local. System-audio capture requires explicit enablement in Security. Microphone and camera remain forbidden.

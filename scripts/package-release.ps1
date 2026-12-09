@@ -12,6 +12,8 @@ Copy-Item $ExePath (Join-Path $PortableStaging "UnyDesk.exe")
 New-Item -ItemType File -Force -Path (Join-Path $PortableStaging "portable.flag") | Out-Null
 foreach ($name in @("ERROR_CODES.txt","LICENSE","THIRD_PARTY_LICENSES.txt")) { Copy-Item (Join-Path $Root $name) $PortableStaging }
 Copy-Item -Recurse (Join-Path $Root "browser-extension") (Join-Path $PortableStaging "browser-extension")
+Copy-Item (Join-Path $Root "scripts\Install-MediaTools.ps1") $PortableStaging
+Copy-Item (Join-Path $Root "scripts\Install-MediaTools.cmd") $PortableStaging
 $PortableZip = Join-Path $OutDir "UnyDesk-Portable-x64.zip"
 Remove-Item $PortableZip -Force -ErrorAction SilentlyContinue
 Compress-Archive -Path "$PortableStaging\*" -DestinationPath $PortableZip -CompressionLevel Optimal

@@ -1,3 +1,10 @@
+## v2.1
+
+- Route background clicks to visible child controls and map coordinates correctly.
+- Route text to an explicit child HWND or a confirmed focused child.
+- Add a verified optional FFmpeg/Whisper installer.
+- Test all 50 MCP tools on Windows using synthetic fixtures.
+
 ## v2 — 2026-12-09
 
 - Multiple independently approved MCP clients with individual revocation.

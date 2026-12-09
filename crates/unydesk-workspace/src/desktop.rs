@@ -3,10 +3,10 @@ use std::os::windows::ffi::OsStrExt;
 use std::sync::Arc;
 use unydesk_core::{ErrorCode, JobGuard, Severity, UnyError, UnyResult};
 use windows::core::{PCWSTR, PWSTR};
-use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows::Win32::Foundation::{BOOL, CloseHandle, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
-    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+    DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject, MapWindowPoints,
 };
 use windows::Win32::Storage::Xps::PrintWindow;
 use windows::Win32::System::StationsAndDesktops::{
@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, GetAncestor, GA_ROOT, PostMessageW, PW_RENDERFULLCONTENT, SW_SHOWNORMAL,
+    IsWindowVisible, IsWindow, IsChild, ChildWindowFromPointEx, CWP_SKIPDISABLED, CWP_SKIPINVISIBLE, CWP_SKIPTRANSPARENT, GetClientRect, GetGUIThreadInfo, GUITHREADINFO, GetAncestor, GA_ROOT, PostMessageW, PW_RENDERFULLCONTENT, SW_SHOWNORMAL,
     WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
@@ -288,8 +288,20 @@ pub fn capture_window_png(hwnd_val: isize) -> UnyResult<(Vec<u8>, u32, u32)> {
 /// via PostMessageW WITHOUT moving the physical cursor or stealing focus.
 pub fn post_targeted_click(hwnd_val: isize, client_x: i32, client_y: i32) -> UnyResult<()> {
     unsafe {
-        let hwnd = HWND(hwnd_val as *mut _);
-        let lparam = LPARAM(((client_y & 0xFFFF) << 16 | (client_x & 0xFFFF)) as isize);
+        let mut hwnd = HWND(hwnd_val as *mut _);
+        let mut point = POINT { x: client_x, y: client_y };
+        let mut bounds = RECT::default();
+        GetClientRect(hwnd, &mut bounds).map_err(|e| UnyError::new(ErrorCode::WsWindowNotFound, Severity::Warning, "Invalid target window", e.to_string(), "Window is unavailable", "Refresh window list", false))?;
+        if point.x < 0 || point.y < 0 || point.x >= bounds.right || point.y >= bounds.bottom {
+            return Err(UnyError::new(ErrorCode::WsWindowNotFound, Severity::Warning, "Click outside target client area", "Coordinates out of bounds", "Invalid click point", "Use client-relative coordinates", false));
+        }
+        for _ in 0..32 {
+            let child = ChildWindowFromPointEx(hwnd, point, CWP_SKIPDISABLED | CWP_SKIPINVISIBLE | CWP_SKIPTRANSPARENT);
+            if child.0.is_null() || child == hwnd { break; }
+            let _ = MapWindowPoints(hwnd, child, std::slice::from_mut(&mut point));
+            hwnd = child;
+        }
+        let lparam = LPARAM(((point.y & 0xFFFF) << 16 | (point.x & 0xFFFF)) as isize);
         let _ = PostMessageW(hwnd, WM_MOUSEMOVE, WPARAM(0), lparam);
         PostMessageW(hwnd, WM_LBUTTONDOWN, WPARAM(1), lparam).map_err(|e| {
             UnyError::new(
@@ -310,7 +322,19 @@ pub fn post_targeted_click(hwnd_val: isize, client_x: i32, client_y: i32) -> Uny
 /// Sends targeted Unicode text input to a window via WM_CHAR without touching physical keyboard.
 pub fn post_targeted_text(hwnd_val: isize, text: &str) -> UnyResult<()> {
     unsafe {
-        let hwnd = HWND(hwnd_val as *mut _);
+        let mut hwnd = HWND(hwnd_val as *mut _);
+        if !IsWindow(hwnd).as_bool() {
+            return Err(UnyError::new(ErrorCode::WsWindowNotFound, Severity::Warning, "Invalid text target", "Window no longer exists", "Invalid window handle", "Refresh window list", false));
+        }
+        if GetAncestor(hwnd, GA_ROOT) == hwnd {
+            let tid = GetWindowThreadProcessId(hwnd, None);
+            let mut info = GUITHREADINFO { cbSize: std::mem::size_of::<GUITHREADINFO>() as u32, ..Default::default() };
+            if GetGUIThreadInfo(tid, &mut info).is_ok() && !info.hwndFocus.0.is_null() && IsChild(hwnd, info.hwndFocus).as_bool() {
+                hwnd = info.hwndFocus;
+            } else {
+                return Err(UnyError::new(ErrorCode::WsWindowNotFound, Severity::Warning, "No focused child control", "Top-level window is not an explicit text control", "No confirmed input target", "Use the child HWND or UI Automation set value", false));
+            }
+        }
         for ch in text.encode_utf16() {
             PostMessageW(hwnd, WM_CHAR, WPARAM(ch as usize), LPARAM(1)).map_err(|e| UnyError::new(ErrorCode::WsWindowNotFound, Severity::Warning, "Failed to post Unicode input", e.to_string(), "Invalid or inaccessible window", "Verify target window", false))?;
         }

@@ -1,5 +1,5 @@
 #define MyAppName "UnyDesk"
-#define MyAppVersion "2.0.0"
+#define MyAppVersion "2.1.0"
 #define MyAppPublisher "UnyDesk Contributors"
 #define MyAppURL "https://github.com/lolloolminecraft/UnyDesk"
 #define MyAppExeName "unydesk.exe"
@@ -35,18 +35,25 @@ Name: "russian"; MessagesFile: "compiler:Languages\Russian.isl"
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
 
+Name: "mediatools"; Description: "Install verified media tools (FFmpeg and Whisper, optional download)"; Flags: unchecked
+
 [Files]
 Source: "..\target\release\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\ERROR_CODES.txt"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\THIRD_PARTY_LICENSES.txt"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\scripts\Install-MediaTools.ps1"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\scripts\Install-MediaTools.cmd"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\browser-extension\*"; DestDir: "{app}\browser-extension"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 
+Name: "{group}\Install media tools"; Filename: "{app}\Install-MediaTools.cmd"
+
 [Run]
+Filename: "{app}\Install-MediaTools.cmd"; Tasks: mediatools; Flags: shellexec waituntilterminated skipifsilent runasoriginaluser
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
 [Code]

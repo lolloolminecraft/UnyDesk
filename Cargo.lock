@@ -4816,7 +4816,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 
 [[package]]
 name = "unydesk"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4842,7 +4842,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-audio"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "parking_lot",
  "serde",
@@ -4854,7 +4854,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-auth"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4872,7 +4872,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-browser"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "futures-util",
  "parking_lot",
@@ -4888,7 +4888,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-cli"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "chrono",
  "dashmap",
@@ -4902,7 +4902,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-core"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -4919,7 +4919,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-mcp"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
@@ -4950,7 +4950,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-tunnel"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "futures-util",
  "hex",
@@ -4965,7 +4965,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-updater"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "ed25519-dalek",
@@ -4983,7 +4983,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-vision"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -4999,7 +4999,7 @@ dependencies = [
 
 [[package]]
 name = "unydesk-workspace"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
