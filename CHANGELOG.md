@@ -1,3 +1,10 @@
+## v2 — 2026-12-09
+
+- Multiple independently approved MCP clients with individual revocation.
+- Shared agent task queue, concurrent read tasks, exclusive write tasks, ownership checks and Windows completion notifications.
+- Fixed legacy config backup and added multi-agent integration tests.
+- Automatic release publishing from the main branch when version changes.
+
 ## v1.2 — 2026-12-09
 
 - Fixed CLI output capture and added asynchronous command sessions.

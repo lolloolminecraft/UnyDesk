@@ -180,7 +180,7 @@ export default function App() {
           <div>
             <div className="brand-title">UnyDesk</div>
             <div className="brand-meta mono">
-              v{dash?.version ?? '1.2.0'} {dash?.is_portable ? '· Portable' : ''}
+              v{dash?.version ?? '2.0.0'} {dash?.is_portable ? '· Portable' : ''}
             </div>
           </div>
         </div>
@@ -736,7 +736,14 @@ export default function App() {
           {tab === 'security' && dash && (
             <div className="grid-2">
               <div className="panel">
-                <div className="panel-title">Trusted Client Pairing</div>
+                <div className="panel-title">{lang === 'ru' ? 'Подключённые агенты' : 'Trusted agents'}</div>
+                  {dash.auth.paired_clients?.map(client => (
+                    <div key={client.binding_id} className="row-inline" style={{marginBottom: 6}}>
+                      <span>{client.client_name}</span>
+                      <button className="btn" onClick={() => runSafe(() => invoke('revoke_client', {bindingId: client.binding_id}))}>{lang === 'ru' ? 'Отключить' : 'Revoke'}</button>
+                    </div>
+                  ))}
+                  <div className="stat-sub">{lang === 'ru' ? 'Новые агенты требуют отдельного подтверждения.' : 'Approve each new agent separately.'}</div>
                 <div className="stat-sub">Stage: <span className="mono">{dash.auth.stage}</span></div>
                 <div className="stat-sub">{t.security.bindingId}: <span className="mono">{dash.auth.paired_client?.binding_id ?? 'none'}</span></div>
                 <div className="stat-sub">{t.security.clientName}: <span className="mono">{dash.auth.paired_client?.client_name ?? 'none'}</span></div>
@@ -770,6 +777,21 @@ export default function App() {
             </div>
           )}
 
+          {tab === 'security' && dash && (
+            <div className="panel">
+              <div className="panel-title">{lang === 'ru' ? 'Очередь задач агентов' : 'Agent task queue'}</div>
+              {(dash.agent_tasks ?? []).length === 0 && <div className="stat-sub">{lang === 'ru' ? 'Нет зарегистрированных задач.' : 'No registered tasks.'}</div>}
+              {(dash.agent_tasks ?? []).slice().reverse().map(task => (
+                <div key={task.task_id} style={{padding: '8px 0', borderBottom: '1px solid var(--border)'}}>
+                  <div className="row-inline"><strong>{task.agent}: {task.title}</strong><span className="mono">{task.mode} · {task.status}</span>
+                    {['running','queued'].includes(task.status) && <button className="btn" onClick={() => runSafe(() => invoke('cancel_agent_task', {taskId: task.task_id}))}>{lang === 'ru' ? 'Отменить' : 'Cancel'}</button>}
+                  </div>
+                  {task.summary && <div className="stat-sub">{task.summary}</div>}
+                </div>
+              ))}
+            </div>
+          )}
+
           {tab === 'updates' && (
             <div className="panel">
               <div className="panel-header">
@@ -781,7 +803,7 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div className="mono">Current: v{updStatus?.current_version ?? dash?.version ?? '1.2.0'}</div>
+              <div className="mono">Current: v{updStatus?.current_version ?? dash?.version ?? '2.0.0'}</div>
               <div className="stat-sub">
                 {updStatus?.available_version
                   ? `Available: v${updStatus.available_version.version}`

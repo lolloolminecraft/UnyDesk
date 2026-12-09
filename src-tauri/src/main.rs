@@ -11,6 +11,7 @@ use tauri::{
     tray::{MouseButton, TrayIconBuilder, TrayIconEvent},
     Manager, State,
 };
+use tauri_plugin_notification::NotificationExt;
 use unydesk_audio::{AudioManager, AudioStatus};
 use unydesk_auth::{AuthManager, AuthPublicState};
 use unydesk_browser::{BrowserManager, BrowserStatus};
@@ -48,6 +49,7 @@ struct DashboardState {
     is_portable: bool,
     agent_state: AgentRunState,
     active_task: Option<String>,
+    agent_tasks: Vec<unydesk_mcp::tasks::AgentTask>,
     mcp_running: bool,
     mcp_port: u16,
     tunnel: TunnelStatus,
@@ -68,6 +70,7 @@ fn get_dashboard_state(state: State<Arc<AppState>>) -> DashboardState {
         is_portable: svc.ctx.paths.is_portable,
         agent_state: *svc.ctx.agent_state.lock(),
         active_task: svc.ctx.active_task.lock().clone(),
+        agent_tasks: svc.tasks.all(&svc.cli),
         mcp_running,
         mcp_port,
         tunnel: svc.tunnel.status(),
@@ -295,6 +298,24 @@ fn reset_binding(state: State<Arc<AppState>>) -> Result<AuthPublicState, String>
 }
 
 #[tauri::command]
+async fn cancel_agent_task(state: State<'_, Arc<AppState>>, task_id: String) -> Result<unydesk_mcp::tasks::AgentTask, String> {
+    let svc = &state.services;
+    let _gate = svc.tasks.gate.write().await;
+    svc.tasks.finish(&svc.cli, None, &task_id, "cancelled", "Cancelled by local user").map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn revoke_client(state: State<'_, Arc<AppState>>, binding_id: String) -> Result<AuthPublicState, String> {
+    let svc = &state.services;
+    let _gate = svc.tasks.gate.write().await;
+    if svc.tasks.has_active_owner(&binding_id) {
+        return Err("Finish or cancel this client's tasks before revoking access".into());
+    }
+    svc.auth.revoke_binding_from_ui(&binding_id).map_err(|e| e.to_string())?;
+    Ok(svc.auth.public_state())
+}
+
+#[tauri::command]
 fn ws_start(state: State<Arc<AppState>>) -> Result<WorkspaceStatus, String> {
     state.services.workspace.start().map_err(|e| e.to_string())
 }
@@ -503,6 +524,7 @@ fn build_services() -> Arc<McpServices> {
         audio,
         tunnel,
         updater,
+        tasks: Arc::new(unydesk_mcp::tasks::TaskCoordinator::default()),
     })
 }
 
@@ -565,8 +587,22 @@ fn main() {
 
     let state_for_exit = app_state.clone();
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .manage(app_state)
         .setup(|app| {
+            let notification_app = app.handle().clone();
+            let notification_services = app.state::<Arc<AppState>>().services.clone();
+            tauri::async_runtime::spawn(async move {
+                loop {
+                    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    for task in notification_services.tasks.notices() {
+                        let body = format!("{}: {}", task.title, task.summary);
+                        if let Err(e) = notification_app.notification().builder().title(format!("UnyDesk — {} ({})", task.agent, task.status)).body(body).show() {
+                            notification_services.ctx.log("warn", "TASK", "Windows notification failed", Some(e.to_string()));
+                        }
+                    }
+                }
+            });
             let show_i = MenuItem::with_id(app, "show", "Open UnyDesk", true, None::<&str>)?;
             let pause_i = MenuItem::with_id(app, "pause", "Pause / Resume AI", true, None::<&str>)?;
             let quit_i = MenuItem::with_id(app, "quit", "Quit Completely", true, None::<&str>)?;
@@ -647,6 +683,8 @@ fn main() {
             clear_pending_pairing,
             pair_direct,
             reset_binding,
+            revoke_client,
+            cancel_agent_task,
             ws_start,
             ws_stop,
             ws_launch_app,

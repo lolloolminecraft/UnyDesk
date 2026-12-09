@@ -26,6 +26,7 @@ export interface DashboardState {
   is_portable: boolean;
   agent_state: 'running' | 'paused' | 'stopped';
   active_task: string | null;
+  agent_tasks?: { task_id: string; agent: string; title: string; mode: string; status: string; summary: string; created_at: string; finished_at: string | null }[];
   mcp_running: boolean;
   mcp_port: number;
   tunnel: {
@@ -47,6 +48,7 @@ export interface DashboardState {
     status: 'unpaired' | 'pending_approval' | 'awaiting_token_exchange' | 'paired';
     stage: string;
     stage_message: string | null;
+    paired_clients?: { binding_id: string; client_id: string; client_name: string; paired_at: string; last_seen_at: string | null; last_mcp_method: string | null }[];
     paired_client: {
       binding_id: string;
       client_id: string;

@@ -51,6 +51,7 @@ fn make_test_services(tmp_root: PathBuf) -> Arc<McpServices> {
         audio,
         tunnel,
         updater,
+        tasks: Arc::new(unydesk_mcp::tasks::TaskCoordinator::default()),
     })
 }
 
@@ -317,14 +318,15 @@ async fn test_full_mcp_auth_polling_refresh_and_non_interference() {
     let auth_restarted = AuthManager::new(svc.ctx.secrets.clone()).unwrap();
     assert!(auth_restarted.validate_bearer(&refreshed_bearer, None).is_ok());
 
-    // Second client registration must be rejected (Single Trusted Client)
+    // Registration alone does not authorize a second client
     let second_reg = client
         .post(format!("{base}/oauth/register"))
         .json(&json!({ "client_name": "Attacker", "redirect_uris": ["https://evil.test/cb"] }))
         .send()
         .await
         .unwrap();
-    assert_eq!(second_reg.status().as_u16(), 409);
+    assert!(second_reg.status().is_success());
+    assert_eq!(svc.auth.public_state().paired_clients.len(), 1);
 
     // 6. Capture user's foreground window & physical cursor before AI operations
     let fg_before = unsafe { GetForegroundWindow() };
@@ -407,4 +409,52 @@ async fn test_full_mcp_auth_polling_refresh_and_non_interference() {
 
     server.stop();
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[tokio::test]
+async fn test_multi_agent_queue_and_auth() {
+    let root = std::env::temp_dir().join(format!("unydesk-agents-{}", uuid::Uuid::new_v4()));
+    let svc = make_test_services(root.clone());
+    let (a, token_a) = svc.auth.pair_local_direct("Agent A").unwrap();
+    let (b, token_b) = svc.auth.pair_local_direct("Agent B").unwrap();
+    assert_ne!(a.binding_id, b.binding_id);
+    let restored = AuthManager::new(svc.ctx.secrets.clone()).unwrap();
+    assert_eq!(restored.validate_bearer(&token_a,None).unwrap().binding_id,a.binding_id);
+    assert_eq!(restored.validate_bearer(&token_b,None).unwrap().binding_id,b.binding_id);
+    let server = unydesk_mcp::start_http_server(svc.clone(),0).await.unwrap();
+    let url = format!("http://{}/mcp",server.bind_addr);
+    let http = reqwest::Client::new();
+    async fn call(http: &reqwest::Client,url:&str,token:&str,name:&str,args:Value) -> Value {
+        http.post(url).bearer_auth(token).json(&json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}})).send().await.unwrap().json().await.unwrap()
+    }
+    fn payload(v:&Value)->Value {
+        assert!(!v["result"]["isError"].as_bool().unwrap_or(false),"{v}");
+        serde_json::from_str(v["result"]["content"][0]["text"].as_str().unwrap()).unwrap()
+    }
+    let t1=payload(&call(&http,&url,&token_a,"task_begin",json!({"title":"A writes","mode":"write"})).await);
+    let t2=payload(&call(&http,&url,&token_b,"task_begin",json!({"title":"B writes","mode":"write"})).await);
+    let id1=t1["task_id"].as_str().unwrap(); let id2=t2["task_id"].as_str().unwrap();
+    assert_eq!(t1["status"],"running"); assert_eq!(t2["status"],"queued");
+    assert!(call(&http,&url,&token_b,"task_status",json!({"task_id":id1})).await["result"]["isError"].as_bool().unwrap_or(false));
+    let file=root.join("test.txt").display().to_string();
+    assert!(call(&http,&url,&token_b,"fs_write",json!({"task_id":id2,"path":file,"content":"blocked"})).await["result"]["isError"].as_bool().unwrap_or(false));
+    assert!(call(&http,&url,&token_b,"fs_write",json!({"path":file,"content":"blocked"})).await["result"]["isError"].as_bool().unwrap_or(false));
+    payload(&call(&http,&url,&token_a,"fs_write",json!({"task_id":id1,"path":file,"content":"A"})).await);
+    payload(&call(&http,&url,&token_a,"task_finish",json!({"task_id":id1,"status":"completed","summary":"A done"})).await);
+    assert_eq!(svc.tasks.notices().len(),1);
+    assert_eq!(payload(&call(&http,&url,&token_b,"task_status",json!({"task_id":id2})).await)["status"],"running");
+    payload(&call(&http,&url,&token_b,"fs_write",json!({"task_id":id2,"path":file,"content":"B"})).await);
+    payload(&call(&http,&url,&token_b,"task_finish",json!({"task_id":id2,"status":"completed"})).await);
+    let r1=payload(&call(&http,&url,&token_a,"task_begin",json!({"title":"A reads","mode":"read"})).await);
+    let r2=payload(&call(&http,&url,&token_b,"task_begin",json!({"title":"B reads","mode":"read"})).await);
+    assert_eq!(r1["status"],"running");assert_eq!(r2["status"],"running");
+    assert!(call(&http,&url,&token_a,"fs_write",json!({"task_id":r1["task_id"],"path":file,"content":"blocked"})).await["result"]["isError"].as_bool().unwrap_or(false));
+    payload(&call(&http,&url,&token_a,"task_finish",json!({"task_id":r1["task_id"],"status":"completed"})).await);
+    payload(&call(&http,&url,&token_b,"task_finish",json!({"task_id":r2["task_id"],"status":"completed"})).await);
+    svc.auth.revoke_binding_from_ui(&b.binding_id).unwrap();
+    assert!(svc.auth.validate_bearer(&token_b,None).is_err());
+    assert!(svc.auth.validate_bearer(&token_a,None).is_ok());
+    server.stop();
+    drop(svc);
+    let _=std::fs::remove_dir_all(root);
 }

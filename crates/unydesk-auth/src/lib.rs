@@ -111,6 +111,7 @@ pub struct AuthPublicState {
     pub stage: PairingStage,
     pub stage_message: Option<String>,
     pub paired_client: Option<PairedClient>,
+    pub paired_clients: Vec<PairedClient>,
     pub pending_request: Option<PendingPairingRequest>,
     pub active_sessions_count: usize,
     pub mcp_verified: bool,
@@ -119,7 +120,8 @@ pub struct AuthPublicState {
 pub struct AuthManager {
     secrets: Arc<SecretStore>,
     signing_key: Vec<u8>,
-    persisted: Mutex<Option<PersistedPairing>>,
+    persisted: Mutex<Vec<PersistedPairing>>,
+    mutation: Mutex<()>,
     registered_clients: Mutex<HashMap<String, RegisteredClient>>,
     pending_request: Mutex<Option<PendingPairingRequest>>,
     approved_codes: Mutex<HashMap<String, IssuedAuthCode>>,
@@ -139,21 +141,22 @@ impl AuthManager {
             }
         };
 
-        let persisted = secrets
-            .get(KEY_PAIRING_RECORD)
-            .and_then(|raw| serde_json::from_str::<PersistedPairing>(&raw).ok());
+        let persisted = secrets.get(KEY_PAIRING_RECORD)
+            .map(|raw| serde_json::from_str::<Vec<PersistedPairing>>(&raw)
+                .or_else(|_| serde_json::from_str::<PersistedPairing>(&raw).map(|p| vec![p])))
+            .transpose().map_err(|e| UnyError::new(ErrorCode::AuthUnauthorized, Severity::Error, "Invalid persisted client records", e.to_string(), "Stored pairing data is unreadable", "Restore trusted binding data", false))?
+            .unwrap_or_default();
 
         let mut sessions_map = HashMap::new();
         let mut initial_stage = (PairingStage::AwaitingConnection, None);
-        if let Some(ref p) = persisted {
-            let now = Utc::now();
-            for s in &p.sessions {
-                if s.expires_at > now {
-                    sessions_map.insert(s.token_hash.clone(), s.clone());
+        for p in &persisted {
+            for session in &p.sessions {
+                if session.expires_at > Utc::now() {
+                    sessions_map.insert(session.token_hash.clone(), session.clone());
                 }
             }
             initial_stage = if p.mcp_verified {
-                (PairingStage::McpVerified, Some("Trusted client restored from DPAPI".to_string()))
+                (PairingStage::McpVerified, Some("Trusted clients restored from DPAPI".to_string()))
             } else {
                 (PairingStage::ClientAuthorized, Some("Client credentials restored".to_string()))
             };
@@ -163,6 +166,7 @@ impl AuthManager {
             secrets,
             signing_key,
             persisted: Mutex::new(persisted),
+            mutation: Mutex::new(()),
             registered_clients: Mutex::new(HashMap::new()),
             pending_request: Mutex::new(None),
             approved_codes: Mutex::new(HashMap::new()),
@@ -198,7 +202,7 @@ impl AuthManager {
         if let Some(ref req) = *pending_guard {
             if req.expires_at < Utc::now() && req.approved_redirect_url.is_none() {
                 *pending_guard = None;
-                if p.is_none() {
+                if p.is_empty() {
                     self.set_stage(PairingStage::AwaitingConnection, Some("Previous pairing request expired".to_string()));
                 }
             }
@@ -214,17 +218,10 @@ impl AuthManager {
             .filter(|s| s.expires_at > now)
             .count();
 
-        let status = if p.is_some() {
-            PairingStatus::Paired
-        } else if let Some(ref req) = pending {
-            if req.approved_redirect_url.is_some() {
-                PairingStatus::AwaitingTokenExchange
-            } else {
-                PairingStatus::PendingApproval
-            }
-        } else {
-            PairingStatus::Unpaired
-        };
+        let status = if let Some(ref req) = pending {
+            if req.approved_redirect_url.is_some() { PairingStatus::AwaitingTokenExchange }
+            else { PairingStatus::PendingApproval }
+        } else if !p.is_empty() { PairingStatus::Paired } else { PairingStatus::Unpaired };
 
         let (stage, stage_message) = self.stage.lock().clone();
 
@@ -232,27 +229,24 @@ impl AuthManager {
             status,
             stage,
             stage_message,
-            paired_client: p.as_ref().map(|x| x.client.clone()),
+            paired_client: p.first().map(|x| x.client.clone()),
+            paired_clients: p.iter().map(|x| x.client.clone()).collect(),
             pending_request: pending,
             active_sessions_count,
-            mcp_verified: p.as_ref().map_or(false, |x| x.mcp_verified),
+            mcp_verified: p.iter().any(|x| x.mcp_verified),
         }
     }
 
     /// OAuth 2.0 Dynamic Client Registration (RFC 7591).
     pub fn register_client(&self, client_name: String, redirect_uris: Vec<String>) -> UnyResult<PairedClient> {
-        if self.persisted.lock().is_some() {
-            return Err(UnyError::new(
-                ErrorCode::AuthClientAlreadyPaired,
-                Severity::Warning,
-                "A trusted client is already paired with this UnyDesk instance",
-                "Dynamic client registration rejected because single-client pairing is active",
-                "Another client attempted to register while a trusted binding exists",
-                "Use 'Delete binding and create new' in UnyDesk Security settings if you want to pair a new client",
-                false,
-            ));
+        let _mutation = self.mutation.lock();
+        if self.persisted.lock().len() >= 32 {
+            return Err(UnyError::new(ErrorCode::AuthClientAlreadyPaired, Severity::Warning, "Trusted client limit reached", "Maximum 32 trusted clients", "Too many approved clients", "Revoke unused clients locally", false));
         }
 
+        if redirect_uris.is_empty() || redirect_uris.len() > 16 || !redirect_uris.iter().all(|u| valid_redirect(u)) {
+            return Err(UnyError::new(ErrorCode::AuthUnauthorized, Severity::Warning, "Invalid registered redirect URIs", "Use HTTPS or exact loopback redirects", "Invalid OAuth registration", "Verify redirect configuration", false));
+        }
         let client_id = format!("uny_cli_{}", URL_SAFE_NO_PAD.encode(Self::gen_random_bytes(16)));
         let name = if client_name.trim().is_empty() {
             "ChatGPT MCP Client".to_string()
@@ -260,7 +254,10 @@ impl AuthManager {
             client_name.trim().to_string()
         };
 
-        self.registered_clients.lock().insert(
+        let mut registrations = self.registered_clients.lock();
+        registrations.retain(|_, c| c.registered_at + Duration::hours(1) > Utc::now());
+        if registrations.len() >= 128 { return Err(UnyError::new(ErrorCode::AuthPairingPending, Severity::Warning, "Registration limit reached", "Too many pending clients", "Retry later", "Retry registration", true)); }
+        registrations.insert(
             client_id.clone(),
             RegisteredClient {
                 client_id: client_id.clone(),
@@ -270,6 +267,7 @@ impl AuthManager {
             },
         );
 
+        drop(registrations);
         self.set_stage(
             PairingStage::AuthRequestReceived,
             Some(format!("Client registered: {name}")),
@@ -298,25 +296,14 @@ impl AuthManager {
         code_challenge_method: String,
         resource: Option<String>,
     ) -> UnyResult<PendingPairingRequest> {
-        if let Some(existing) = self.persisted.lock().as_ref() {
-            if existing.client.client_id != client_id {
-                self.set_stage(
-                    PairingStage::ConnectionError,
-                    Some("Rejected: another trusted client is already paired".to_string()),
-                );
-                return Err(UnyError::new(
-                    ErrorCode::AuthClientAlreadyPaired,
-                    Severity::Warning,
-                    "Another client is already paired",
-                    format!("Rejected client_id={client_id}"),
-                    "Single trusted client policy prevents automatic replacement",
-                    "Reset binding in UnyDesk UI before pairing a new client",
-                    false,
-                ));
+        let _mutation = self.mutation.lock();
+        {
+            let records = self.persisted.lock();
+            if records.len() >= 32 && !records.iter().any(|p| p.client.client_id == client_id) {
+                return Err(UnyError::new(ErrorCode::AuthClientAlreadyPaired, Severity::Warning, "Trusted client limit reached", "Maximum 32 trusted clients", "Too many approved clients", "Revoke an unused client locally", false));
             }
         }
-
-        if redirect_uri.is_empty() || (!redirect_uri.starts_with("https://") && !redirect_uri.starts_with("http://127.0.0.1") && !redirect_uri.starts_with("http://localhost")) {
+        if !valid_redirect(&redirect_uri) {
             return Err(UnyError::new(
                 ErrorCode::AuthUnauthorized,
                 Severity::Warning,
@@ -329,26 +316,21 @@ impl AuthManager {
         }
 
         // Validate against registered redirect_uris if the client registered via RFC 7591
-        let resolved_name = if let Some(reg) = self.registered_clients.lock().get(&client_id) {
-            if !reg.redirect_uris.is_empty() && !reg.redirect_uris.iter().any(|u| u == &redirect_uri) {
-                return Err(UnyError::new(
-                    ErrorCode::AuthUnauthorized,
-                    Severity::Warning,
-                    "redirect_uri does not match registered client",
-                    format!("redirect_uri={redirect_uri}"),
-                    "Possible open-redirect or mismatched OAuth client",
-                    "Use registered redirect_uri",
-                    false,
-                ));
-            }
-            reg.client_name.clone()
-        } else if client_name.trim().is_empty() {
-            "ChatGPT".to_string()
+        let known = self.persisted.lock().iter().find(|p| p.client.client_id == client_id).map(|p| p.client.clone());
+        let registered = self.registered_clients.lock().get(&client_id).filter(|c| c.registered_at + Duration::hours(1) > Utc::now()).cloned();
+        let (resolved_name, redirects) = if let Some(reg) = registered {
+            (reg.client_name, reg.redirect_uris)
+        } else if let Some(existing) = known {
+            (existing.client_name, existing.redirect_uris)
         } else {
-            client_name
+            return Err(UnyError::new(ErrorCode::AuthUnauthorized, Severity::Warning, "Client not registered", "Unknown client_id", "New clients require dynamic registration", "Register and approve the client", false));
         };
+        if !redirects.iter().any(|u| u == &redirect_uri) {
+            return Err(UnyError::new(ErrorCode::AuthUnauthorized, Severity::Warning, "Redirect URI mismatch", "Redirect not registered for this client", "Invalid redirect", "Use the registered redirect URI", false));
+        }
+        let _ = client_name;
 
-        if code_challenge_method != "S256" && !code_challenge_method.is_empty() {
+        if code_challenge_method != "S256" || code_challenge.len() != 43 || !code_challenge.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err(UnyError::new(
                 ErrorCode::AuthUnauthorized,
                 Severity::Warning,
@@ -375,7 +357,12 @@ impl AuthManager {
             approved_redirect_url: None,
             denied: false,
         };
-        *self.pending_request.lock() = Some(req.clone());
+        let mut pending = self.pending_request.lock();
+        if pending.as_ref().map_or(false, |p| !p.denied && p.expires_at > now) {
+            return Err(UnyError::new(ErrorCode::AuthPairingPending, Severity::Warning, "Another pairing is pending", "Only one local approval may be pending", "Concurrent pairing request", "Wait for the current approval", true));
+        }
+        *pending = Some(req.clone());
+        drop(pending);
         self.set_stage(
             PairingStage::AwaitingUserApproval,
             Some("Waiting for user approval in UnyDesk".to_string()),
@@ -387,6 +374,7 @@ impl AuthManager {
     /// Issues a one-time authorization code and stores the redirect URL for the waiting browser page.
     /// Does NOT persist `Paired` until `/oauth/token` actually exchanges the code!
     pub fn approve_pending_pairing(&self) -> UnyResult<(String, String, String)> {
+        let _mutation = self.mutation.lock();
         let mut pending_guard = self.pending_request.lock();
         let req = pending_guard.as_mut().ok_or_else(|| {
             UnyError::new(
@@ -400,6 +388,9 @@ impl AuthManager {
             )
         })?;
 
+        if req.denied || req.approved_redirect_url.is_some() {
+            return Err(UnyError::new(ErrorCode::AuthPairingPending, Severity::Warning, "Pairing already resolved", "Approval is no longer pending", "Request denied or code already issued", "Restart authorization", false));
+        }
         if req.expires_at < Utc::now() {
             *pending_guard = None;
             self.set_stage(PairingStage::ConnectionError, Some("Authorization request expired".to_string()));
@@ -453,6 +444,7 @@ impl AuthManager {
     }
 
     pub fn deny_pending_pairing(&self) {
+        let _mutation = self.mutation.lock();
         if let Some(ref mut req) = *self.pending_request.lock() {
             req.denied = true;
         }
@@ -460,8 +452,9 @@ impl AuthManager {
     }
 
     pub fn clear_pending_pairing(&self) {
-        *self.pending_request.lock() = None;
-        if self.persisted.lock().is_none() {
+        let _mutation = self.mutation.lock();
+        { *self.pending_request.lock() = None; }
+        if self.persisted.lock().is_empty() {
             self.set_stage(PairingStage::AwaitingConnection, None);
         }
     }
@@ -495,16 +488,9 @@ impl AuthManager {
 
     /// Direct UI-assisted pairing for local/manual testing.
     pub fn pair_local_direct(&self, client_name: &str) -> UnyResult<(PairedClient, String)> {
-        if self.persisted.lock().is_some() {
-            return Err(UnyError::new(
-                ErrorCode::AuthClientAlreadyPaired,
-                Severity::Warning,
-                "Client already paired",
-                "Cannot pair directly while binding exists",
-                "Existing binding active",
-                "Delete binding first",
-                false,
-            ));
+        let _mutation = self.mutation.lock();
+        if self.persisted.lock().len() >= 32 {
+            return Err(UnyError::new(ErrorCode::AuthClientAlreadyPaired, Severity::Warning, "Trusted client limit reached", "Maximum 32 clients", "Too many approved clients", "Revoke unused clients", false));
         }
 
         let client = PairedClient {
@@ -534,9 +520,10 @@ impl AuthManager {
             sessions: vec![sess.clone()],
             mcp_verified: false,
         };
-        let raw = serde_json::to_string(&persisted).unwrap();
-        self.secrets.set(KEY_PAIRING_RECORD, &raw)?;
-        *self.persisted.lock() = Some(persisted);
+        let mut records = self.persisted.lock();
+        records.push(persisted);
+        if let Err(e) = self.secrets.set(KEY_PAIRING_RECORD, &serde_json::to_string(&*records).unwrap()) { records.pop(); return Err(e); }
+        drop(records);
         self.sessions.lock().insert(token_hash, sess);
         self.set_stage(PairingStage::ClientAuthorized, Some("Direct local token issued".to_string()));
 
@@ -552,6 +539,7 @@ impl AuthManager {
         redirect_uri: Option<&str>,
         code_verifier: &str,
     ) -> UnyResult<(String, String, i64)> {
+        let _mutation = self.mutation.lock();
         let mut codes = self.approved_codes.lock();
         let entry = codes.get_mut(code).ok_or_else(|| {
             self.set_stage(PairingStage::ConnectionError, Some("Invalid authorization code".to_string()));
@@ -630,8 +618,13 @@ impl AuthManager {
         let bound_redirect_uri = entry.redirect_uri.clone();
         drop(codes);
 
-        // Clear pending request now that code is exchanged
-        *self.pending_request.lock() = None;
+        {
+            let mut pending = self.pending_request.lock();
+            if !pending.as_ref().map_or(false, |p| p.client_id == bound_client_id && !p.denied && p.approved_redirect_url.is_some() && p.expires_at > Utc::now()) {
+                return Err(UnyError::new(ErrorCode::AuthUnauthorized, Severity::Warning, "Approval no longer valid", "Pending authorization was revoked", "Approval denied, cleared or expired", "Restart OAuth", false));
+            }
+            *pending = None;
+        }
 
         let access_token = Self::gen_token("uny_at");
         let refresh_token = Self::gen_token("uny_rt");
@@ -640,30 +633,25 @@ impl AuthManager {
         let ttl = 3600 * 24 * 7; // 7 days access token, auto-persisted across restarts
 
         let mut p_guard = self.persisted.lock();
-        let (binding_id, gen) = if let Some(ref mut existing) = *p_guard {
-            existing.active_refresh_hash = Some(refresh_hash);
-            existing.client.last_seen_at = Some(Utc::now());
-            (existing.client.binding_id.clone(), existing.token_generation)
+        if p_guard.len() >= 32 && !p_guard.iter().any(|p| p.client.client_id == bound_client_id) {
+            return Err(UnyError::new(ErrorCode::AuthClientAlreadyPaired, Severity::Warning, "Trusted client limit reached", "Maximum 32 clients", "Too many approved clients", "Revoke unused clients", false));
+        }
+        let original = p_guard.clone();
+        let idx = if let Some(i) = p_guard.iter().position(|p| p.client.client_id == bound_client_id) {
+            p_guard[i].active_refresh_hash = Some(refresh_hash.clone());
+            p_guard[i].client.last_seen_at = Some(Utc::now());
+            i
         } else {
             let binding_id = format!("uny_bind_{}", uuid::Uuid::new_v4().simple());
-            let client = PairedClient {
-                binding_id: binding_id.clone(),
-                client_id: bound_client_id.clone(),
-                client_name: bound_client_name,
-                redirect_uris: vec![bound_redirect_uri],
-                paired_at: Utc::now(),
-                last_seen_at: Some(Utc::now()),
-                last_mcp_method: None,
-            };
-            *p_guard = Some(PersistedPairing {
-                client,
-                active_refresh_hash: Some(refresh_hash),
-                token_generation: 1,
-                sessions: Vec::new(),
-                mcp_verified: false,
+            p_guard.push(PersistedPairing {
+                client: PairedClient { binding_id, client_id: bound_client_id.clone(), client_name: bound_client_name,
+                    redirect_uris: vec![bound_redirect_uri], paired_at: Utc::now(), last_seen_at: Some(Utc::now()), last_mcp_method: None },
+                active_refresh_hash: Some(refresh_hash), token_generation: 1, sessions: Vec::new(), mcp_verified: false,
             });
-            (binding_id, 1)
+            p_guard.len() - 1
         };
+        let binding_id = p_guard[idx].client.binding_id.clone();
+        let gen = p_guard[idx].token_generation;
 
         let sess = ActiveSession {
             token_hash: token_hash.clone(),
@@ -673,13 +661,13 @@ impl AuthManager {
             generation: gen,
         };
 
-        self.sessions.lock().insert(token_hash, sess.clone());
-        if let Some(ref mut persisted) = *p_guard {
-            persisted.sessions.retain(|s| s.expires_at > Utc::now());
-            persisted.sessions.push(sess);
-            let raw = serde_json::to_string(persisted).unwrap();
-            self.secrets.set(KEY_PAIRING_RECORD, &raw)?;
+        p_guard[idx].sessions.retain(|s| s.expires_at > Utc::now());
+        p_guard[idx].sessions.push(sess.clone());
+        if let Err(e) = self.secrets.set(KEY_PAIRING_RECORD, &serde_json::to_string(&*p_guard).unwrap()) {
+            *p_guard = original;
+            return Err(e);
         }
+        self.sessions.lock().insert(token_hash, sess);
 
         self.set_stage(
             PairingStage::ClientAuthorized,
@@ -691,9 +679,11 @@ impl AuthManager {
 
     /// Exchanges a valid refresh_token for a new access_token & rotated refresh_token.
     pub fn refresh_access_token(&self, refresh_token: &str, client_id: Option<&str>) -> UnyResult<(String, String, i64)> {
+        let _mutation = self.mutation.lock();
         let incoming_hash = self.hash_token(refresh_token);
         let mut p_guard = self.persisted.lock();
-        let persisted = p_guard.as_mut().ok_or_else(|| {
+        let original = p_guard.clone();
+        let persisted = p_guard.iter_mut().find(|p| p.active_refresh_hash.as_deref() == Some(incoming_hash.as_str())).ok_or_else(|| {
             UnyError::new(
                 ErrorCode::AuthUnauthorized,
                 Severity::Warning,
@@ -750,9 +740,9 @@ impl AuthManager {
         persisted.sessions.retain(|s| s.expires_at > Utc::now());
         persisted.sessions.push(sess.clone());
 
+        let raw = serde_json::to_string(&*p_guard).unwrap();
+        if let Err(e) = self.secrets.set(KEY_PAIRING_RECORD, &raw) { *p_guard = original; return Err(e); }
         self.sessions.lock().insert(new_access_hash, sess);
-        let raw = serde_json::to_string(persisted).unwrap();
-        self.secrets.set(KEY_PAIRING_RECORD, &raw)?;
 
         Ok((new_access, new_refresh, ttl))
     }
@@ -803,10 +793,12 @@ impl AuthManager {
             ));
         }
         let sess_gen = sess.generation;
+        let binding_id = sess.binding_id.clone();
+        let client_id = sess.client_id.clone();
         drop(sessions);
 
         let mut p_guard = self.persisted.lock();
-        let persisted = p_guard.as_mut().ok_or_else(|| {
+        let persisted = p_guard.iter_mut().find(|p| p.client.binding_id == binding_id && p.client.client_id == client_id).ok_or_else(|| {
             UnyError::new(
                 ErrorCode::AuthUnauthorized,
                 Severity::Warning,
@@ -834,15 +826,15 @@ impl AuthManager {
         Ok(persisted.client.clone())
     }
 
-    pub fn mark_mcp_verified(&self, method: &str) {
+    pub fn mark_mcp_verified(&self, binding_id: &str, method: &str) {
         let mut p_guard = self.persisted.lock();
-        if let Some(ref mut persisted) = *p_guard {
+        if let Some(persisted) = p_guard.iter_mut().find(|p| p.client.binding_id == binding_id) {
             let changed = !persisted.mcp_verified;
             persisted.mcp_verified = true;
             persisted.client.last_seen_at = Some(Utc::now());
             persisted.client.last_mcp_method = Some(method.to_string());
             if changed {
-                if let Ok(raw) = serde_json::to_string(persisted) {
+                if let Ok(raw) = serde_json::to_string(&*p_guard) {
                     let _ = self.secrets.set(KEY_PAIRING_RECORD, &raw);
                 }
             }
@@ -855,15 +847,33 @@ impl AuthManager {
 
     /// UI-ONLY: Deletes the trusted client binding, revokes all tokens and active sessions,
     /// and returns UnyDesk to awaiting-pairing mode.
+    pub fn revoke_binding_from_ui(&self, binding_id: &str) -> UnyResult<()> {
+        let _mutation = self.mutation.lock();
+        let mut records = self.persisted.lock();
+        let old = records.clone();
+        let client_id = records.iter().find(|p| p.client.binding_id == binding_id).map(|p| p.client.client_id.clone())
+            .ok_or_else(|| UnyError::new(ErrorCode::AuthUnauthorized, Severity::Warning, "Unknown binding", "Client not found", "Already revoked", "Refresh client list", false))?;
+        records.retain(|p| p.client.binding_id != binding_id);
+        if let Err(e) = self.secrets.set(KEY_PAIRING_RECORD, &serde_json::to_string(&*records).unwrap()) { *records = old; return Err(e); }
+        self.sessions.lock().retain(|_, s| s.binding_id != binding_id);
+        drop(records);
+        self.registered_clients.lock().remove(&client_id);
+        self.approved_codes.lock().retain(|_, c| c.client_id != client_id);
+        let mut pending = self.pending_request.lock();
+        if pending.as_ref().map_or(false, |p| p.client_id == client_id) { *pending = None; }
+        Ok(())
+    }
+
     pub fn reset_binding_from_ui(&self) -> UnyResult<()> {
-        *self.persisted.lock() = None;
+        let _mutation = self.mutation.lock();
+        self.secrets.remove(KEY_PAIRING_RECORD)?;
+        self.persisted.lock().clear();
         *self.pending_request.lock() = None;
         self.registered_clients.lock().clear();
         self.approved_codes.lock().clear();
         self.sessions.lock().clear();
         self.seen_nonces.lock().clear();
-        self.secrets.remove(KEY_PAIRING_RECORD)?;
-        self.set_stage(PairingStage::AwaitingConnection, Some("Binding deleted by user".to_string()));
+        self.set_stage(PairingStage::AwaitingConnection, Some("All bindings deleted by user".to_string()));
         Ok(())
     }
 }
@@ -879,4 +889,11 @@ fn urlencoding_simple(s: &str) -> String {
         }
     }
     out
+}
+
+fn valid_redirect(value: &str) -> bool {
+    let Ok(url) = url::Url::parse(value) else { return false; };
+    if !url.username().is_empty() || url.password().is_some() || url.fragment().is_some() { return false; }
+    let host = url.host_str().unwrap_or("");
+    !host.is_empty() && (url.scheme() == "https" || (url.scheme() == "http" && matches!(host, "localhost" | "127.0.0.1" | "[::1]")))
 }

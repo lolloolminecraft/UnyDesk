@@ -128,13 +128,13 @@ impl AppConfig {
         })?;
 
         // Seamless migration from v1.0.0 config (config_version < 2)
-        if cfg.config_version < 2 {
+        if cfg.config_version < 2 || serde_json::from_str::<serde_json::Value>(&raw).ok().and_then(|v| v.get("config_version").and_then(|n| n.as_u64())).unwrap_or(1) < 2 {
             let bak = path.with_extension("json.v1.bak");
             if !bak.exists() {
-                let _ = std::fs::copy(path, &bak);
+                std::fs::copy(path, &bak).map_err(|e| UnyError::new(ErrorCode::CoreConfigLoadFailed, Severity::Error, "Cannot back up legacy configuration", e.to_string(), "Backup failed", "Check data directory permissions", true))?;
             }
             cfg.config_version = 2;
-            let _ = cfg.save(path);
+            cfg.save(path)?;
         }
 
         if cfg.update_channel == "https://api.github.com/repos/unydesk/unydesk/releases" {

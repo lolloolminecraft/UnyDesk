@@ -1,4 +1,5 @@
 pub mod tools;
+pub mod tasks;
 
 use axum::{
     extract::{Query, State},
@@ -36,6 +37,7 @@ pub struct McpServices {
     pub audio: Arc<AudioManager>,
     pub tunnel: Arc<TunnelManager>,
     pub updater: Arc<UpdateManager>,
+    pub tasks: Arc<tasks::TaskCoordinator>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -485,9 +487,10 @@ async fn handle_mcp_post(
     headers: HeaderMap,
     Json(req): Json<JsonRpcRequest>,
 ) -> Response {
-    if let Err(resp) = authenticate_headers(&svc, &headers) {
-        return resp;
-    }
+    let client = match authenticate_headers(&svc, &headers) {
+        Ok(client) => client,
+        Err(resp) => return resp,
+    };
 
     let method = req.method.clone();
     let state = *svc.ctx.agent_state.lock();
@@ -502,8 +505,8 @@ async fn handle_mcp_post(
     }
 
     let is_init = method == "initialize";
-    let resp = dispatch_rpc(&svc, req).await;
-    svc.auth.mark_mcp_verified(&method);
+    let resp = dispatch_rpc_as(&svc, req, &client.binding_id, &client.client_name).await;
+    svc.auth.mark_mcp_verified(&client.binding_id, &method);
 
     if is_init {
         let sess_id = headers
@@ -522,7 +525,7 @@ async fn handle_mcp_post(
     }
 }
 
-fn authenticate_headers(svc: &McpServices, headers: &HeaderMap) -> Result<(), Response> {
+fn authenticate_headers(svc: &McpServices, headers: &HeaderMap) -> Result<unydesk_auth::PairedClient, Response> {
     let base = base_public_url(svc, headers);
     let auth_header = headers
         .get("authorization")
@@ -543,7 +546,9 @@ fn authenticate_headers(svc: &McpServices, headers: &HeaderMap) -> Result<(), Re
             .into_response());
     }
 
-    if let Err(e) = svc.auth.validate_bearer(token, nonce) {
+    let client = match svc.auth.validate_bearer(token, nonce) {
+        Ok(client) => client,
+        Err(e) => {
         svc.ctx.log("warn", "AUTH", "Rejected unauthorized MCP request", Some(e.to_string()));
         return Err((
             StatusCode::UNAUTHORIZED,
@@ -554,11 +559,16 @@ fn authenticate_headers(svc: &McpServices, headers: &HeaderMap) -> Result<(), Re
             Json(json!(e)),
         )
             .into_response());
-    }
-    Ok(())
+        }
+    };
+    Ok(client)
 }
 
 pub async fn dispatch_rpc(svc: &Arc<McpServices>, req: JsonRpcRequest) -> JsonRpcResponse {
+    dispatch_rpc_as(svc, req, "local-stdio", "Local STDIO agent").await
+}
+
+async fn dispatch_rpc_as(svc: &Arc<McpServices>, req: JsonRpcRequest, owner: &str, agent: &str) -> JsonRpcResponse {
     match req.method.as_str() {
         "initialize" => JsonRpcResponse::ok(
             req.id,
@@ -581,7 +591,7 @@ pub async fn dispatch_rpc(svc: &Arc<McpServices>, req: JsonRpcRequest) -> JsonRp
             *svc.ctx.active_task.lock() = Some(name.to_string());
             svc.ctx.log("info", "MCP", format!("tools/call {name}"), None);
 
-            let res = execute_tool(svc, name, args).await;
+            let res = execute_coordinated(svc, owner, agent, name, args).await;
             *svc.ctx.active_task.lock() = None;
 
             match res {
@@ -600,6 +610,62 @@ pub async fn dispatch_rpc(svc: &Arc<McpServices>, req: JsonRpcRequest) -> JsonRp
         }
         other => JsonRpcResponse::err(req.id, -32601, format!("Method not found: {other}"), None),
     }
+}
+
+fn task_error(message: &str) -> UnyError {
+    UnyError::new(ErrorCode::McpInvalidParams, Severity::Warning, message, message, "Invalid or inaccessible task/command", "Use your own task and command identifiers", false)
+}
+
+async fn execute_coordinated(svc: &Arc<McpServices>, owner: &str, agent: &str, name: &str, args: Value) -> UnyResult<Value> {
+    let id = args["task_id"].as_str();
+    match name {
+        "task_begin" => {
+            let _gate = svc.tasks.gate.write().await;
+            let title = svc.ctx.secrets.redact_text(req_str(&args, "title")?);
+            let mode = args["mode"].as_str().unwrap_or("write");
+            return tasks::text_task(svc.tasks.begin(&svc.cli, owner, agent, &title, mode)?);
+        }
+        "task_status" => {
+            let _gate = svc.tasks.gate.read().await;
+            return tasks::text_task(svc.tasks.status(&svc.cli, owner, req_str(&args,"task_id")?)?);
+        }
+        "task_finish" => {
+            let _gate = svc.tasks.gate.write().await;
+            let summary = svc.ctx.secrets.redact_text(args["summary"].as_str().unwrap_or(""));
+            let task = svc.tasks.finish(&svc.cli, Some(owner), req_str(&args,"task_id")?, args["status"].as_str().unwrap_or("completed"), &summary)?;
+            svc.ctx.log("info", "TASK", format!("{}: {} ({})", task.agent, task.title, task.status), Some(task.summary.clone()));
+            return tasks::text_task(task);
+        }
+        _ => {}
+    }
+    let diagnostic = matches!(name,"uny_ping"|"uny_capabilities"|"sys_info"|"sys_processes"|"cli_discover");
+    let read = diagnostic || matches!(name,"fs_read"|"fs_list"|"fs_metadata"|"fs_search"|"cli_status"|"cli_history");
+    if read {
+        let _gate = svc.tasks.gate.read().await;
+        execute_authorized(svc, owner, name, id, read, diagnostic, &args).await
+    } else {
+        let _gate = svc.tasks.gate.write().await;
+        execute_authorized(svc, owner, name, id, read, diagnostic, &args).await
+    }
+}
+async fn execute_authorized(svc: &Arc<McpServices>, owner: &str, name: &str, id: Option<&str>, read: bool, diagnostic: bool, args: &Value) -> UnyResult<Value> {
+    svc.tasks.authorize(&svc.cli, owner, id, read, diagnostic, name)?;
+    if matches!(name,"cli_status"|"cli_cancel") && !svc.tasks.command_allowed(owner,id,req_str(args,"session_id")?) {
+        return Err(task_error("Command session is not owned by this agent/task"));
+    }
+    if name == "cli_history" {
+        let records = svc.cli.list_history().into_iter().filter(|r| svc.tasks.command_allowed(owner,id,&r.session_id)).collect::<Vec<_>>();
+        return tasks::text_task(json!({"history": records}));
+    }
+    let result = execute_tool(svc,name,args.clone()).await?;
+    if matches!(name,"cli_start"|"cli_run") {
+        if let Some(s) = result["content"][0]["text"].as_str().and_then(|v| serde_json::from_str::<Value>(v).ok()) {
+            if let Some(cid) = s["session_id"].as_str() {
+                svc.tasks.record_command(owner,id,cid);
+            }
+        }
+    }
+    Ok(result)
 }
 
 async fn execute_tool(svc: &Arc<McpServices>, name: &str, args: Value) -> UnyResult<Value> {

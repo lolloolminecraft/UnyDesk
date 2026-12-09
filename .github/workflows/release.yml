@@ -1,19 +1,35 @@
 name: Windows release
 on:
   push:
-    tags:
-      - 'v*'
+    branches: [main]
+    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: unydesk-release
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: windows-2022
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Check release version
+        id: version
+        shell: pwsh
+        run: |
+          $v = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          if ($v -notmatch '^\d+\.\d+\.0$') { throw "Use internal version X.Y.0" }
+          $parts = $v.Split('.')
+          $tag = if ($parts[1] -eq '0') { "v$($parts[0])" } else { "v$($parts[0]).$($parts[1])" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne $tag) { throw "Tag does not match version: $tag" }
+          if ((Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json).version -ne $v) { throw "Tauri version mismatch" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
       - name: Install dependencies
         run: npm ci
       - name: Build frontend
@@ -23,6 +39,8 @@ jobs:
         run: |
           rustup toolchain install stable --profile minimal
           cargo +stable build --locked --release -p unydesk
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo +stable test --locked --release -p unydesk-mcp --test integration
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/smoke-test.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -41,7 +59,7 @@ jobs:
             dist-release/SHA256SUMS.txt
           if-no-files-found: error
   publish:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
     needs: build
     runs-on: ubuntu-latest
     permissions:
@@ -51,10 +69,19 @@ jobs:
         with:
           name: UnyDesk-Windows
           path: release
-      - name: Publish verified build
+      - name: Publish new version without replacing existing releases
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          TAG: ${{ github.ref_name }}
+          TAG: ${{ needs.build.outputs.tag }}
+          SHA: ${{ github.sha }}
         run: |
-          gh release create "$TAG" release/UnyDesk-Setup-x64.exe release/UnyDesk-Portable-x64.zip release/SHA256SUMS.txt --verify-tag --generate-notes --title "$TAG"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; not replacing it."
+            exit 0
+          fi
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            gh release create "$TAG" release/UnyDesk-Setup-x64.exe release/UnyDesk-Portable-x64.zip release/SHA256SUMS.txt --verify-tag --generate-notes --title "$TAG"
+          else
+            gh release create "$TAG" release/UnyDesk-Setup-x64.exe release/UnyDesk-Portable-x64.zip release/SHA256SUMS.txt --target "$SHA" --generate-notes --title "$TAG"
+          fi

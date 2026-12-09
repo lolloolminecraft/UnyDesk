@@ -1,7 +1,7 @@
 use serde_json::{json, Value};
 
 pub fn tool_definitions() -> Vec<Value> {
-    vec![
+    let mut definitions = vec![
         // Service
         tool("uny_ping", "Check UnyDesk MCP connectivity, version, and agent state", json!({
             "type": "object", "properties": {}, "additionalProperties": false
@@ -258,7 +258,16 @@ pub fn tool_definitions() -> Vec<Value> {
             "properties": { "path": { "type": "string" }, "language": { "type": "string" } },
             "required": ["path"]
         })),
-    ]
+        tool("task_begin", "Register an agent task. Use its task_id with subsequent calls. Read tasks can run concurrently; write tasks are queued to avoid conflicts.", json!({"type":"object","properties":{"title":{"type":"string"},"mode":{"type":"string","enum":["read","write"],"default":"write"}},"required":["title"]})),
+        tool("task_status", "Check your task status; do not act until status is running.", json!({"type":"object","properties":{"task_id":{"type":"string"}},"required":["task_id"]})),
+        tool("task_finish", "Complete, fail or cancel your task, release its reservation and notify the local user.", json!({"type":"object","properties":{"task_id":{"type":"string"},"status":{"type":"string","enum":["completed","failed","cancelled"]},"summary":{"type":"string"}},"required":["task_id","status"]})),
+    ];
+    for def in &mut definitions {
+        if !def["name"].as_str().unwrap_or("").starts_with("task_") {
+            def["inputSchema"]["properties"]["task_id"] = json!({"type":"string","description":"ID of your running task, if registered."});
+        }
+    }
+    definitions
 }
 
 fn tool(name: &str, description: &str, input_schema: Value) -> Value {
