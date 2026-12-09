@@ -30,6 +30,7 @@ pub struct UpdateStatus {
     pub has_backup: bool,
     pub download_progress_percent: u8,
     pub last_checked: Option<String>,
+    pub downloaded_path: Option<String>,
 }
 
 pub struct UpdateManager {
@@ -37,6 +38,9 @@ pub struct UpdateManager {
     current_version: String,
     available: Mutex<Option<ReleaseInfo>>,
     progress: Mutex<u8>,
+    last_checked: Mutex<Option<String>>,
+    downloaded: Mutex<Option<PathBuf>>,
+    download_lock: tokio::sync::Mutex<()>,
     http: reqwest::Client,
 }
 
@@ -47,6 +51,9 @@ impl UpdateManager {
             current_version: current_version.to_string(),
             available: Mutex::new(None),
             progress: Mutex::new(0),
+            last_checked: Mutex::new(None),
+            downloaded: Mutex::new(None),
+            download_lock: tokio::sync::Mutex::new(()),
             http: reqwest::Client::builder()
                 .user_agent("UnyDesk-Updater/1.0")
                 .timeout(std::time::Duration::from_secs(60))
@@ -56,10 +63,11 @@ impl UpdateManager {
     }
 
     pub async fn check_for_updates(&self) -> UnyResult<Option<ReleaseInfo>> {
-        let channel = self.ctx.config.lock().update_channel.clone();
-        let url = format!("{}/latest", channel.trim_end_matches('/'));
+        let url = "https://api.github.com/repos/lolloolminecraft/UnyDesk/releases/latest";
+        *self.available.lock() = None;
+        *self.last_checked.lock() = Some(format!("{:?}", std::time::SystemTime::now()));
 
-        let resp = self.http.get(&url).send().await.map_err(|e| {
+        let resp = self.http.get(url).send().await.map_err(|e| {
             UnyError::new(
                 ErrorCode::UpdCheckFailed,
                 Severity::Warning,
@@ -97,7 +105,9 @@ impl UpdateManager {
 
         let tag = rel["tag_name"].as_str().unwrap_or("0.0.0").trim_start_matches('v');
         let cur = Version::parse(&self.current_version).unwrap_or_else(|_| Version::new(1, 0, 0));
-        let remote = Version::parse(tag).unwrap_or_else(|_| Version::new(0, 0, 0));
+        let normalized = match tag.split('.').count() { 1 => format!("{tag}.0.0"), 2 => format!("{tag}.0"), _ => tag.to_string() };
+        let remote = Version::parse(&normalized).unwrap_or_else(|_| Version::new(0, 0, 0));
+        if !remote.pre.is_empty() { return Ok(None); }
 
         if remote <= cur {
             *self.available.lock() = None;
@@ -110,20 +120,20 @@ impl UpdateManager {
             "UnyDesk-Setup-x64.exe"
         };
 
-        let asset_url = rel["assets"]
+        let asset = rel["assets"]
             .as_array()
             .and_then(|arr| arr.iter().find(|a| a["name"].as_str() == Some(target_asset_name)))
-            .and_then(|a| a["browser_download_url"].as_str())
-            .unwrap_or("")
-            .to_string();
+            .cloned().unwrap_or_default();
+        let asset_url = asset["browser_download_url"].as_str().unwrap_or("").to_string();
 
-        if asset_url.is_empty() {
+        if !asset_url.starts_with("https://github.com/lolloolminecraft/UnyDesk/releases/download/") {
             return Ok(None);
         }
 
         let body = rel["body"].as_str().unwrap_or("");
-        let sha256 = extract_field(body, "SHA256:").unwrap_or_default();
-        let sig = extract_field(body, "SIG:");
+        let sha256 = asset["digest"].as_str().and_then(|d| d.strip_prefix("sha256:")).unwrap_or("").to_string();
+        if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) { return Ok(None); }
+        let sig = extract_field(body, &format!("SIG-{target_asset_name}:"));
 
         let info = ReleaseInfo {
             version: remote.to_string(),
@@ -139,12 +149,29 @@ impl UpdateManager {
 
     /// Resumable download to temp directory, then verifies SHA-256 and Ed25519 signature.
     pub async fn download_and_verify(&self, info: &ReleaseInfo) -> UnyResult<PathBuf> {
+        let _guard = self.download_lock.lock().await;
         let dest = self
             .ctx
             .paths
             .temp_dir
-            .join(format!("unydesk-update-{}.pkg", info.version));
+            .join(format!("UnyDesk-{}-{}", info.version, if self.ctx.paths.is_portable {"Portable-x64.zip"} else {"Setup-x64.exe"}));
         let existing_len = tokio::fs::metadata(&dest).await.map(|m| m.len()).unwrap_or(0);
+        if info.sha256.len() != 64 || !info.sha256.bytes().all(|b| b.is_ascii_hexdigit()) || !info.download_url.starts_with("https://github.com/lolloolminecraft/UnyDesk/releases/download/") {
+            return Err(UnyError::new(ErrorCode::UpdChecksumMismatch, Severity::Critical, "Untrusted update metadata", "Missing digest or unexpected asset URL", "Release is not verifiable", "Use official GitHub releases", false));
+        }
+        if existing_len > 0 {
+            if let Ok(bytes) = tokio::fs::read(&dest).await {
+                let sha = hex::encode(Sha256::digest(&bytes));
+                if sha.eq_ignore_ascii_case(&info.sha256) {
+                    if let Some(sig) = &info.signature_b64 { verify_ed25519_hex(&sha, sig, EMBEDDED_PUBLIC_KEY_B64)?; }
+                    *self.progress.lock() = 100;
+                    *self.downloaded.lock() = Some(dest.clone());
+                    return Ok(dest);
+                }
+            }
+            let _ = tokio::fs::remove_file(&dest).await;
+        }
+        let existing_len = 0u64;
 
         let mut req = self.http.get(&info.download_url);
         if existing_len > 0 {
@@ -163,7 +190,10 @@ impl UpdateManager {
             )
         })?;
 
-        let append = resp.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        if !resp.status().is_success() {
+            return Err(UnyError::new(ErrorCode::UpdDownloadFailed, Severity::Error, "Update HTTP request failed", format!("HTTP {}", resp.status()), "Asset unavailable", "Retry", true));
+        }
+        let append = false;
         let total_len = resp.content_length().map(|l| l + if append { existing_len } else { 0 });
 
         let mut file = if append {
@@ -211,6 +241,11 @@ impl UpdateManager {
                     )
                 })?;
             downloaded += data.len() as u64;
+            if downloaded > 256 * 1024 * 1024 {
+                drop(file);
+                let _ = tokio::fs::remove_file(&dest).await;
+                return Err(UnyError::new(ErrorCode::UpdDownloadFailed, Severity::Error, "Update exceeds size limit", "Package larger than 256 MiB", "Unexpected asset", "Verify release", false));
+            }
             if let Some(tot) = total_len {
                 if tot > 0 {
                     *self.progress.lock() = ((downloaded * 100) / tot).min(100) as u8;
@@ -218,6 +253,7 @@ impl UpdateManager {
             }
         }
 
+        drop(file);
         // Verify SHA-256 checksum
         let bytes = tokio::fs::read(&dest).await.map_err(|e| {
             UnyError::new(
@@ -231,7 +267,7 @@ impl UpdateManager {
             )
         })?;
         let actual_sha = hex::encode(Sha256::digest(&bytes));
-        if !info.sha256.is_empty() && !actual_sha.eq_ignore_ascii_case(&info.sha256) {
+        if !actual_sha.eq_ignore_ascii_case(&info.sha256) {
             let _ = tokio::fs::remove_file(&dest).await;
             return Err(UnyError::new(
                 ErrorCode::UpdChecksumMismatch,
@@ -249,6 +285,8 @@ impl UpdateManager {
             verify_ed25519_hex(&actual_sha, sig_b64, EMBEDDED_PUBLIC_KEY_B64)?;
         }
 
+        *self.progress.lock() = 100;
+        *self.downloaded.lock() = Some(dest.clone());
         Ok(dest)
     }
 
@@ -317,7 +355,8 @@ impl UpdateManager {
             available_version: self.available.lock().clone(),
             has_backup,
             download_progress_percent: *self.progress.lock(),
-            last_checked: None,
+            last_checked: self.last_checked.lock().clone(),
+            downloaded_path: self.downloaded.lock().as_ref().map(|p| p.display().to_string()),
         }
     }
 }

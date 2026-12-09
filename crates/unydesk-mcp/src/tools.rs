@@ -20,7 +20,7 @@ pub fn tool_definitions() -> Vec<Value> {
         })),
 
         // Filesystem
-        tool("fs_read", "Read UTF-8 text file or line range", json!({
+        tool("fs_read", "Read UTF-8 or BOM-marked UTF-16 text file or line range", json!({
             "type": "object",
             "properties": {
                 "path": { "type": "string" },
@@ -72,6 +72,8 @@ pub fn tool_definitions() -> Vec<Value> {
             "properties": { "archive_path": { "type": "string" }, "dest_dir": { "type": "string" } },
             "required": ["archive_path", "dest_dir"]
         })),
+        tool("fs_mkdir", "Create a directory and missing parent directories", json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})),
+        tool("fs_delete", "Delete a file or empty directory; never recursively deletes directories", json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"]})),
         tool("fs_metadata", "Get file or directory size, type, and timestamps", json!({
             "type": "object",
             "properties": { "path": { "type": "string" } },
@@ -92,6 +94,8 @@ pub fn tool_definitions() -> Vec<Value> {
             },
             "required": ["command"]
         })),
+        tool("cli_start", "Start a command and return a session ID immediately", json!({"type":"object","properties":{"shell":{"type":"string"},"command":{"type":"string"},"working_dir":{"type":"string"},"timeout_secs":{"type":"integer"}},"required":["command"]})),
+        tool("cli_status", "Read command status and captured output by session ID", json!({"type":"object","properties":{"session_id":{"type":"string"}},"required":["session_id"]})),
         tool("cli_cancel", "Cancel a running CLI session by session_id", json!({
             "type": "object",
             "properties": { "session_id": { "type": "string" } },

@@ -444,12 +444,11 @@ fn update_status(state: State<Arc<AppState>>) -> UpdateStatus {
 
 #[tauri::command]
 async fn check_updates(state: State<'_, Arc<AppState>>) -> Result<Option<ReleaseInfo>, String> {
-    state
-        .services
-        .updater
-        .check_for_updates()
-        .await
-        .map_err(|e| e.to_string())
+    let info = state.services.updater.check_for_updates().await.map_err(|e| e.to_string())?;
+    if let Some(ref release) = info {
+        state.services.updater.download_and_verify(release).await.map_err(|e| e.to_string())?;
+    }
+    Ok(info)
 }
 
 #[tauri::command]
@@ -545,6 +544,21 @@ fn main() {
                 if let Err(e) = init_state.services.tunnel.start().await {
                     init_state.services.ctx.log("warn", "CF", "Auto-start tunnel skipped/failed", Some(e.to_string()));
                 }
+            }
+        }
+    });
+
+    let update_state = app_state.clone();
+    tauri::async_runtime::spawn(async move {
+        let enabled = update_state.services.ctx.config.lock().auto_check_updates;
+        if enabled {
+            match update_state.services.updater.check_for_updates().await {
+                Ok(Some(info)) => match update_state.services.updater.download_and_verify(&info).await {
+                    Ok(path) => update_state.services.ctx.log("info", "UPD", "Verified update downloaded", Some(path.display().to_string())),
+                    Err(e) => update_state.services.ctx.log("warn", "UPD", "Update download failed", Some(e.to_string())),
+                },
+                Ok(None) => (),
+                Err(e) => update_state.services.ctx.log("warn", "UPD", "Update check failed", Some(e.to_string())),
             }
         }
     });

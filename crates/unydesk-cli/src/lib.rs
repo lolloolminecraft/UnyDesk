@@ -118,7 +118,26 @@ impl CliManager {
         timeout_secs: Option<u64>,
         env_overrides: Option<HashMap<String, String>>,
     ) -> UnyResult<CliSessionRecord> {
-        let session_id = uuid::Uuid::new_v4().to_string();
+        self.run_with_id(uuid::Uuid::new_v4().to_string(), shell, command, working_dir, timeout_secs, env_overrides, None).await
+    }
+
+    pub async fn start_command(self: &Arc<Self>, shell: String, command: String, working_dir: Option<String>, timeout_secs: Option<u64>) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let task_id = id.clone();
+        let manager = Arc::clone(self);
+        let (ready_tx, ready_rx) = oneshot::channel();
+        tokio::spawn(async move {
+            let _ = manager.run_with_id(task_id, &shell, &command, working_dir.as_deref(), timeout_secs, None, Some(ready_tx)).await;
+        });
+        let _ = ready_rx.await;
+        id
+    }
+
+    pub fn session(&self, id: &str) -> Option<CliSessionRecord> {
+        self.sessions.get(id).map(|r| r.clone())
+    }
+
+    async fn run_with_id(&self, session_id: String, shell: &str, command: &str, working_dir: Option<&str>, timeout_secs: Option<u64>, env_overrides: Option<HashMap<String, String>>, ready: Option<oneshot::Sender<()>>) -> UnyResult<CliSessionRecord> {
         let cwd = working_dir
             .map(|s| s.to_string())
             .unwrap_or_else(|| {
@@ -152,7 +171,7 @@ impl CliManager {
             let mut order = self.history_order.lock();
             if order.len() >= 200 {
                 if let Some(old_id) = order.pop_front() {
-                    self.sessions.remove(&old_id);
+                    if !self.running.contains_key(&old_id) { self.sessions.remove(&old_id); }
                 }
             }
             order.push_back(session_id.clone());
@@ -210,13 +229,14 @@ impl CliManager {
             },
         );
 
+        if let Some(tx) = ready { let _ = tx.send(()); }
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
 
         let sid_out = session_id.clone();
         let sessions_out = Arc::clone(&self.sessions);
         let secrets_out = self.ctx.secrets.clone();
-        let out_task = tokio::spawn(async move {
+        let mut out_task = tokio::spawn(async move {
             if let Some(pipe) = stdout_pipe {
                 let mut reader = BufReader::new(pipe).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -234,7 +254,7 @@ impl CliManager {
         let sid_err = session_id.clone();
         let sessions_err = Arc::clone(&self.sessions);
         let secrets_err = self.ctx.secrets.clone();
-        let err_task = tokio::spawn(async move {
+        let mut err_task = tokio::spawn(async move {
             if let Some(pipe) = stderr_pipe {
                 let mut reader = BufReader::new(pipe).lines();
                 while let Ok(Some(line)) = reader.next_line().await {
@@ -277,8 +297,8 @@ impl CliManager {
             }
         }
 
-        let _ = out_task.await;
-        let _ = err_task.await;
+        if tokio::time::timeout(std::time::Duration::from_secs(3), &mut out_task).await.is_err() { out_task.abort(); }
+        if tokio::time::timeout(std::time::Duration::from_secs(3), &mut err_task).await.is_err() { err_task.abort(); }
         self.running.remove(&session_id);
 
         let finished_at = Utc::now();

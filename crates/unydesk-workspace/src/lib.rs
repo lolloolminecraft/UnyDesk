@@ -4,7 +4,7 @@ pub mod uia;
 
 pub use desktop::{
     AI_DESKTOP_NAME, IsolatedDesktop, WindowInfo, capture_window_png, post_targeted_click,
-    post_targeted_text,
+    post_targeted_text, root_window,
 };
 pub use overlay::{MainSpaceBannerState, OverlayController, VirtualCursorState};
 pub use uia::{

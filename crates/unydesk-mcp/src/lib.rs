@@ -655,18 +655,25 @@ async fn execute_tool(svc: &Arc<McpServices>, name: &str, args: Value) -> UnyRes
         }
         "fs_read" => {
             let path = req_str(&args, "path")?;
-            let content = std::fs::read_to_string(path).map_err(fs_err)?;
+            let bytes = std::fs::read(path).map_err(fs_err)?;
+            let content = if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
+                if bytes.len() % 2 != 0 { return Err(fs_err(std::io::Error::new(std::io::ErrorKind::InvalidData, "Invalid UTF-16 length"))); }
+                let le = bytes[0] == 0xff;
+                let units: Vec<u16> = bytes[2..].chunks_exact(2).map(|b| if le { u16::from_le_bytes([b[0],b[1]]) } else { u16::from_be_bytes([b[0],b[1]]) }).collect();
+                String::from_utf16(&units).map_err(|e| fs_err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?
+            } else { String::from_utf8(bytes).map_err(|e| fs_err(std::io::Error::new(std::io::ErrorKind::InvalidData, e)))?.trim_start_matches('\u{feff}').to_owned() };
             let start = args["start_line"].as_u64().map(|n| n.saturating_sub(1) as usize);
             let end = args["end_line"].as_u64().map(|n| n as usize);
             let out = if start.is_some() || end.is_some() {
                 let lines: Vec<&str> = content.lines().collect();
                 let s = start.unwrap_or(0).min(lines.len());
                 let e = end.unwrap_or(lines.len()).min(lines.len());
+                if s > e { return Err(fs_err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "start_line exceeds end_line"))); }
                 lines[s..e].join("\n")
             } else {
                 content
             };
-            text_ok(json!({ "path": path, "content": out }))
+            Ok(json!({"content": [{"type":"text", "text": out}]}))
         }
         "fs_write" => {
             let path = req_str(&args, "path")?;
@@ -742,6 +749,18 @@ async fn execute_tool(svc: &Arc<McpServices>, name: &str, args: Value) -> UnyRes
             unzip_archive(Path::new(archive_path), Path::new(dest_dir))?;
             text_ok(json!({ "extracted": true, "dest_dir": dest_dir }))
         }
+        "fs_mkdir" => {
+            let path = req_str(&args, "path")?;
+            std::fs::create_dir_all(path).map_err(fs_err)?;
+            text_ok(json!({"created":true,"path":path}))
+        }
+        "fs_delete" => {
+            let path = req_str(&args, "path")?;
+            let meta = std::fs::symlink_metadata(path).map_err(fs_err)?;
+            if meta.file_type().is_symlink() { return Err(fs_err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "Symbolic links are not supported"))); }
+            if meta.is_dir() { std::fs::remove_dir(path).map_err(fs_err)?; } else { std::fs::remove_file(path).map_err(fs_err)?; }
+            text_ok(json!({"deleted":true,"path":path}))
+        }
         "fs_metadata" => {
             let path = req_str(&args, "path")?;
             let meta = std::fs::metadata(path).map_err(fs_err)?;
@@ -761,6 +780,21 @@ async fn execute_tool(svc: &Arc<McpServices>, name: &str, args: Value) -> UnyRes
             let timeout = args["timeout_secs"].as_u64();
             let rec = svc.cli.run_command(shell, command, wd, timeout, None).await?;
             text_ok(serde_json::to_value(rec).unwrap())
+        }
+        "cli_start" => {
+            let shell = args["shell"].as_str().unwrap_or("powershell").to_owned();
+            let command = req_str(&args, "command")?.to_owned();
+            let wd = args["working_dir"].as_str().map(str::to_owned);
+            let timeout = args["timeout_secs"].as_u64();
+            let sid = svc.cli.start_command(shell, command, wd, timeout).await;
+            text_ok(json!({"session_id":sid}))
+        }
+        "cli_status" => {
+            let sid = req_str(&args, "session_id")?;
+            match svc.cli.session(sid) {
+                Some(rec) => text_ok(serde_json::to_value(rec).unwrap()),
+                None => text_ok(json!({"found":false,"session_id":sid})),
+            }
         }
         "cli_cancel" => {
             let sid = req_str(&args, "session_id")?;
@@ -833,7 +867,7 @@ async fn execute_tool(svc: &Arc<McpServices>, name: &str, args: Value) -> UnyRes
                 svc.workspace.ensure_main_space_authorized(auth_main)?;
             }
             unydesk_workspace::post_targeted_click(hwnd, x, y)?;
-            text_ok(json!({ "clicked": true, "hwnd": hwnd as i64, "x": x, "y": y }))
+            text_ok(json!({ "queued": true, "delivery_confirmed": false, "hwnd": hwnd as i64, "x": x, "y": y }))
         }
         "gui_post_text" => {
             let hwnd = req_i64(&args, "hwnd")? as isize;
@@ -843,7 +877,7 @@ async fn execute_tool(svc: &Arc<McpServices>, name: &str, args: Value) -> UnyRes
                 svc.workspace.ensure_main_space_authorized(auth_main)?;
             }
             unydesk_workspace::post_targeted_text(hwnd, text)?;
-            text_ok(json!({ "sent_text": true, "hwnd": hwnd as i64 }))
+            text_ok(json!({ "queued": true, "delivery_confirmed": false, "hwnd": hwnd as i64 }))
         }
         "brw_status" => text_ok(serde_json::to_value(svc.browser.status().await).unwrap()),
         "brw_open_tab" => {
@@ -944,7 +978,8 @@ async fn execute_tool(svc: &Arc<McpServices>, name: &str, args: Value) -> UnyRes
 }
 
 fn is_ai_window(ws: &WorkspaceManager, hwnd: isize) -> bool {
-    ws.list_windows().iter().any(|w| w.hwnd == hwnd)
+    let root = unydesk_workspace::root_window(hwnd);
+    ws.list_windows().iter().any(|w| w.hwnd == hwnd || (root != 0 && w.hwnd == root))
 }
 
 fn req_str<'a>(args: &'a Value, key: &str) -> UnyResult<&'a str> {

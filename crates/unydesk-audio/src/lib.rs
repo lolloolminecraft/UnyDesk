@@ -279,8 +279,9 @@ impl AudioManager {
 
     pub async fn transcribe_file(&self, media_path: &Path, language: Option<&str>) -> UnyResult<Vec<TranscriptSegment>> {
         // Normalize input to 16kHz mono WAV via ffmpeg
-        let wav_path = self.ctx.paths.temp_dir.join("transcribe_16k.wav");
-        let ff_out = tokio::process::Command::new("ffmpeg")
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+        let wav_path = self.ctx.paths.temp_dir.join(format!("transcribe_{stamp}_16k.wav"));
+        let ff_out = tokio::process::Command::new(self.ctx.paths.local_tool("ffmpeg.exe"))
             .args([
                 "-y",
                 "-i",

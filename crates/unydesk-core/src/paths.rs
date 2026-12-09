@@ -60,6 +60,11 @@ impl AppPaths {
         }
     }
 
+    pub fn local_tool(&self, name: &str) -> PathBuf {
+        let local = self.bin_dir.join(name);
+        if local.is_file() { local } else { PathBuf::from(name) }
+    }
+
     pub fn for_custom_root(data_dir: PathBuf, is_portable: bool) -> Self {
         let logs_dir = data_dir.join("logs");
         let temp_dir = data_dir.join("tmp");

@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowRect, GetWindowTextLengthW, GetWindowTextW, GetWindowThreadProcessId,
-    IsWindowVisible, PostMessageW, PW_RENDERFULLCONTENT, SW_SHOWNORMAL,
+    IsWindowVisible, GetAncestor, GA_ROOT, PostMessageW, PW_RENDERFULLCONTENT, SW_SHOWNORMAL,
     WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE,
 };
 
@@ -302,7 +302,7 @@ pub fn post_targeted_click(hwnd_val: isize, client_x: i32, client_y: i32) -> Uny
                 false,
             )
         })?;
-        let _ = PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), lparam);
+        PostMessageW(hwnd, WM_LBUTTONUP, WPARAM(0), lparam).map_err(|e| UnyError::new(ErrorCode::WsWindowNotFound, Severity::Warning, "Failed to post mouse release", e.to_string(), "Invalid or inaccessible window", "Verify target window", false))?;
         Ok(())
     }
 }
@@ -312,10 +312,15 @@ pub fn post_targeted_text(hwnd_val: isize, text: &str) -> UnyResult<()> {
     unsafe {
         let hwnd = HWND(hwnd_val as *mut _);
         for ch in text.encode_utf16() {
-            let _ = PostMessageW(hwnd, WM_CHAR, WPARAM(ch as usize), LPARAM(0));
+            PostMessageW(hwnd, WM_CHAR, WPARAM(ch as usize), LPARAM(1)).map_err(|e| UnyError::new(ErrorCode::WsWindowNotFound, Severity::Warning, "Failed to post Unicode input", e.to_string(), "Invalid or inaccessible window", "Verify target window", false))?;
         }
         let _ = LRESULT(0);
         let _ = (WM_KEYDOWN, WM_KEYUP);
         Ok(())
     }
+}
+
+
+pub fn root_window(hwnd: isize) -> isize {
+    unsafe { GetAncestor(HWND(hwnd as *mut _), GA_ROOT).0 as isize }
 }

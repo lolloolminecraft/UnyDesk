@@ -1,7 +1,7 @@
 #define MyAppName "UnyDesk"
-#define MyAppVersion "1.1.0"
+#define MyAppVersion "1.2.0"
 #define MyAppPublisher "UnyDesk Contributors"
-#define MyAppURL "https://github.com/unydesk/unydesk"
+#define MyAppURL "https://github.com/lolloolminecraft/UnyDesk"
 #define MyAppExeName "unydesk.exe"
 
 [Setup]

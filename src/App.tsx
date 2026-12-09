@@ -75,6 +75,8 @@ export default function App() {
   const [logCat, setLogCat] = useState('');
   const [updStatus, setUpdStatus] = useState<{
     current_version: string;
+    downloaded_path?: string | null;
+    download_progress_percent?: number;
     has_backup: boolean;
     available_version: { version: string; notes: string } | null;
   } | null>(null);
@@ -178,7 +180,7 @@ export default function App() {
           <div>
             <div className="brand-title">UnyDesk</div>
             <div className="brand-meta mono">
-              v{dash?.version ?? '1.1.0'} {dash?.is_portable ? '· Portable' : ''}
+              v{dash?.version ?? '1.2.0'} {dash?.is_portable ? '· Portable' : ''}
             </div>
           </div>
         </div>
@@ -779,12 +781,14 @@ export default function App() {
                   )}
                 </div>
               </div>
-              <div className="mono">Current: v{updStatus?.current_version ?? dash?.version ?? '1.1.0'}</div>
+              <div className="mono">Current: v{updStatus?.current_version ?? dash?.version ?? '1.2.0'}</div>
               <div className="stat-sub">
                 {updStatus?.available_version
                   ? `Available: v${updStatus.available_version.version}`
-                  : 'You are on the latest verified release.'}
+                  : (lang === 'ru' ? 'Нет подтверждённого нового релиза.' : 'No verified newer release found.')}
               </div>
+              {updStatus?.downloaded_path && <div className="stat-sub">{lang === 'ru' ? 'Обновление скачано и проверено. Установите его после завершения работы: ' : 'Update downloaded and verified. Install after finishing work: '}{updStatus.downloaded_path}</div>}
+              {cfg && <label className="check-row"><input type="checkbox" checked={cfg.auto_check_updates} onChange={(e) => runSafe(async () => { const next = { ...cfg, auto_check_updates: e.target.checked }; setCfg(await invoke<AppConfig>('save_config', { config: next })); })} /> {lang === 'ru' ? 'Скачивать обновления при запуске' : 'Download updates on startup'}</label>}
             </div>
           )}
 

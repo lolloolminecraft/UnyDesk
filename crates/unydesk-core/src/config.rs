@@ -91,7 +91,7 @@ impl Default for AppConfig {
             system_audio_capture_enabled: false,
             main_space_mode_allowed: false,
             tunnel: TunnelConfig::default(),
-            update_channel: "https://api.github.com/repos/unydesk/unydesk/releases".to_string(),
+            update_channel: "https://api.github.com/repos/lolloolminecraft/UnyDesk/releases".to_string(),
             auto_check_updates: true,
         }
     }
@@ -137,6 +137,10 @@ impl AppConfig {
             let _ = cfg.save(path);
         }
 
+        if cfg.update_channel == "https://api.github.com/repos/unydesk/unydesk/releases" {
+            cfg.update_channel = Self::default().update_channel;
+            cfg.save(path)?;
+        }
         Ok(cfg)
     }
 

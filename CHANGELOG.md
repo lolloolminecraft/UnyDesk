@@ -1,3 +1,12 @@
+## v1.2 — 2026-12-09
+
+- Fixed CLI output capture and added asynchronous command sessions.
+- Added file and empty-directory creation/deletion, UTF-16 and UTF-8 BOM support, and safe line ranges.
+- Fixed child-window targeting and report queued GUI messages instead of claiming delivery.
+- Added local FFmpeg/FFprobe discovery and unique transcription staging paths.
+- Check official GitHub releases at startup and download packages with verified SHA-256. Installation remains manual.
+- Added Windows build smoke tests, release packaging checks and a release workflow.
+
 # Changelog
 
 ## [1.1.0] - 2026-12-08

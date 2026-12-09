@@ -252,7 +252,7 @@ Write-Output $result.Text
         let fps_expr = format!("fps=1/{}", interval_secs.max(0.5));
         let out_pattern = tmp_dir.join("frame_%04d.jpg");
 
-        let status = tokio::process::Command::new("ffmpeg")
+        let status = tokio::process::Command::new(self.ctx.paths.local_tool("ffmpeg.exe"))
             .args([
                 "-y",
                 "-i",
@@ -320,7 +320,7 @@ Write-Output $result.Text
     }
 
     pub async fn media_metadata(&self, media_path: &Path) -> UnyResult<serde_json::Value> {
-        let out = tokio::process::Command::new("ffprobe")
+        let out = tokio::process::Command::new(self.ctx.paths.local_tool("ffprobe.exe"))
             .args([
                 "-v",
                 "quiet",
