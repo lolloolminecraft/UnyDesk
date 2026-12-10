@@ -61,20 +61,28 @@ struct DashboardState {
 }
 
 #[tauri::command]
-fn get_dashboard_state(state: State<Arc<AppState>>) -> DashboardState {
+async fn get_dashboard_state(state: State<'_, Arc<AppState>>) -> Result<DashboardState, String> {
+    let state = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || collect_dashboard(&state)).await.map_err(|e| e.to_string())
+}
+
+fn collect_dashboard(state: &AppState) -> DashboardState {
     let svc = &state.services;
     let mcp_running = state.mcp_handle.lock().is_some();
     let mcp_port = svc.ctx.config.lock().tunnel.local_mcp_port;
+    let agent_state = *svc.ctx.agent_state.lock();
+    let active_task = svc.ctx.active_task.lock().clone();
+    let public_endpoint = state.last_public_check.lock().clone();
     DashboardState {
         version: env!("CARGO_PKG_VERSION").to_string(),
         is_portable: svc.ctx.paths.is_portable,
-        agent_state: *svc.ctx.agent_state.lock(),
-        active_task: svc.ctx.active_task.lock().clone(),
+        agent_state,
+        active_task,
         agent_tasks: svc.tasks.all(&svc.cli),
         mcp_running,
         mcp_port,
         tunnel: svc.tunnel.status(),
-        public_endpoint: state.last_public_check.lock().clone(),
+        public_endpoint,
         auth: svc.auth.public_state(),
         workspace: svc.workspace.status(),
         audio: svc.audio.status(),
@@ -572,6 +580,7 @@ fn main() {
 
     let update_state = app_state.clone();
     tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_secs(15)).await;
         let enabled = update_state.services.ctx.config.lock().auto_check_updates;
         if enabled {
             match update_state.services.updater.check_for_updates().await {

@@ -80,19 +80,26 @@ pub struct DiskInfo {
 
 pub struct TelemetryCollector {
     sys: Mutex<System>,
+    cached: Mutex<Option<(std::time::Instant, SystemMetrics)>>,
 }
 
 impl TelemetryCollector {
     pub fn new() -> Self {
-        let mut sys = System::new_all();
+        let mut sys = System::new();
+        sys.refresh_cpu_all();
         sys.refresh_cpu_usage();
         sys.refresh_memory();
         Self {
             sys: Mutex::new(sys),
+            cached: Mutex::new(None),
         }
     }
 
     pub fn snapshot(&self) -> SystemMetrics {
+        let mut cached = self.cached.lock();
+        if let Some((time, value)) = cached.as_ref() {
+            if time.elapsed().as_secs() < 5 { return value.clone(); }
+        }
         let mut sys = self.sys.lock();
         sys.refresh_cpu_usage();
         sys.refresh_memory();
@@ -118,7 +125,7 @@ impl TelemetryCollector {
             })
             .collect();
 
-        SystemMetrics {
+        let metrics = SystemMetrics {
             os_name: System::name().unwrap_or_else(|| "Windows".to_string()),
             os_version,
             build_number,
@@ -129,7 +136,9 @@ impl TelemetryCollector {
             total_memory_mb: sys.total_memory() / (1024 * 1024),
             used_memory_mb: sys.used_memory() / (1024 * 1024),
             disks,
-        }
+        };
+        *cached = Some((std::time::Instant::now(), metrics.clone()));
+        metrics
     }
 }
 

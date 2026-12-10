@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import {
   Activity,
@@ -65,7 +65,7 @@ export default function App() {
   const [cfToken, setCfToken] = useState('');
   const [copied, setCopied] = useState(false);
   const [diagCopied, setDiagCopied] = useState(false);
-  const [portInput, setPortInput] = useState('37420');
+  const [portInput, setPortInput] = useState('');
 
   const [wsCmd, setWsCmd] = useState('notepad.exe');
   const [brwUrl, setBrwUrl] = useState('https://example.com');
@@ -88,23 +88,34 @@ export default function App() {
     document.documentElement.setAttribute('data-theme', cfg?.theme ?? 'dark');
   }, [cfg?.theme]);
 
+  const refreshBusy = useRef(false);
   const refreshAll = async () => {
+    if (refreshBusy.current) return;
+    refreshBusy.current = true;
     try {
       const d = await invoke<DashboardState>('get_dashboard_state');
       setDash(d);
-      if (!cfHost && d.tunnel.hostname) setCfHost(d.tunnel.hostname);
-      if (!cfId && d.tunnel.tunnel_id) setCfId(d.tunnel.tunnel_id);
-      if (d.mcp_port) setPortInput(String(d.mcp_port));
+      setCfHost(old => old || d.tunnel.hostname || '');
+      setCfId(old => old || d.tunnel.tunnel_id || '');
+      if (d.mcp_port) setPortInput(old => old || String(d.mcp_port));
     } catch (e) {
       setErrorMsg(String(e));
+    } finally {
+      refreshBusy.current = false;
     }
   };
 
   useEffect(() => {
-    refreshAll();
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    const poll = async () => {
+      if (cancelled) return;
+      if (!document.hidden) await refreshAll();
+      if (!cancelled) timer = setTimeout(poll, document.hidden ? 15000 : 5000);
+    };
+    void poll();
     invoke<AppConfig>('get_config').then(setCfg).catch(() => {});
-    const timer = setInterval(refreshAll, 2000);
-    return () => clearInterval(timer);
+    return () => { cancelled = true; clearTimeout(timer); };
   }, []);
 
   useEffect(() => {

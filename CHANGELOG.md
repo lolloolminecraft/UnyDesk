@@ -1,3 +1,10 @@
+## v2.2
+
+- Run dashboard sampling outside the UI thread and avoid overlapping refreshes.
+- Cache tunnel executable and service probes for 60 seconds with a bounded background worker.
+- Cache system telemetry for five seconds and avoid enumerating all processes on startup.
+- Defer startup update checks so the main window can become responsive first.
+
 ## v2.1
 
 - Route background clicks to visible child controls and map coordinates correctly.

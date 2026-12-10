@@ -50,6 +50,40 @@ pub struct PublicEndpointCheck {
     pub error_kind: String,
 }
 
+#[derive(Default)]
+struct ProbeCache {
+    checked: Option<std::time::Instant>,
+    binary: Option<PathBuf>,
+    version: Option<String>,
+    services: Vec<String>,
+}
+
+fn bounded_output(mut command: Command) -> Option<String> {
+    use std::io::Read;
+    let mut child = command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(CREATE_NO_WINDOW).spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    let reader = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = stdout.by_ref().take(65536).read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(4);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                if !status.success() { return None; }
+                return reader.join().ok();
+            }
+            Ok(None) if std::time::Instant::now() < deadline => std::thread::sleep(std::time::Duration::from_millis(25)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
+        }
+    }
+}
+
 pub struct TunnelManager {
     ctx: Arc<AppContext>,
     state: Arc<Mutex<TunnelState>>,
@@ -60,6 +94,8 @@ pub struct TunnelManager {
     want_running: Arc<AtomicBool>,
     supervisor_active: Arc<AtomicBool>,
     http: reqwest::Client,
+    probe_cache: Arc<Mutex<ProbeCache>>,
+    probe_running: Arc<AtomicBool>,
 }
 
 impl TunnelManager {
@@ -73,6 +109,8 @@ impl TunnelManager {
             last_error: Arc::new(Mutex::new(None)),
             want_running: Arc::new(AtomicBool::new(false)),
             supervisor_active: Arc::new(AtomicBool::new(false)),
+            probe_cache: Arc::new(Mutex::new(ProbeCache::default())),
+            probe_running: Arc::new(AtomicBool::new(false)),
             http: reqwest::Client::builder()
                 .user_agent("UnyDesk/1.1")
                 .timeout(std::time::Duration::from_secs(20))
@@ -150,40 +188,42 @@ impl TunnelManager {
         None
     }
 
-    pub fn detect_version(&self) -> Option<String> {
-        let bin = self.find_binary()?;
-        let out = Command::new(bin)
-            .arg("--version")
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .ok()?;
-        let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-        if text.is_empty() {
-            None
-        } else {
-            Some(text.lines().next().unwrap_or("").to_string())
-        }
+    fn version_for(bin: &PathBuf) -> Option<String> {
+        let mut cmd = Command::new(bin);
+        cmd.arg("--version");
+        bounded_output(cmd)?.lines().map(str::trim).find(|line| !line.is_empty()).map(str::to_owned)
     }
 
-    /// Read-only detection of existing Windows Cloudflared services (never modifies or stops them).
+    pub fn detect_version(&self) -> Option<String> {
+        Self::version_for(&self.find_binary()?)
+    }
+
     pub fn detect_external_services() -> Vec<String> {
-        let out = Command::new("powershell.exe")
-            .args([
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-Service -Name '*cloudflared*' -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.Name):$($_.Status)\" }",
-            ])
-            .creation_flags(CREATE_NO_WINDOW)
-            .output();
-        match out {
-            Ok(o) => String::from_utf8_lossy(&o.stdout)
-                .lines()
-                .map(|l| l.trim().to_string())
-                .filter(|l| !l.is_empty())
-                .collect(),
-            Err(_) => Vec::new(),
+        let mut cmd = Command::new("powershell.exe");
+        cmd.args(["-NoProfile", "-NonInteractive", "-Command", "Get-Service -Name '*cloudflared*' -ErrorAction SilentlyContinue | ForEach-Object { \"$($_.Name):$($_.Status)\" }"]);
+        bounded_output(cmd).unwrap_or_default().lines().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned).collect()
+    }
+
+    fn cached_probe(&self, bin: &Option<PathBuf>) -> (Option<String>, Vec<String>) {
+        let cache = self.probe_cache.lock();
+        let stale = cache.checked.map_or(true, |t| t.elapsed().as_secs() >= 60) || cache.binary != *bin;
+        let snapshot = (if cache.binary == *bin { cache.version.clone() } else { None }, cache.services.clone());
+        drop(cache);
+        if stale && !self.probe_running.swap(true, Ordering::AcqRel) {
+            let cache = self.probe_cache.clone();
+            let running = self.probe_running.clone();
+            let binary = bin.clone();
+            let running_for_thread = running.clone();
+            if std::thread::Builder::new().name("unydesk-tunnel-probe".into()).spawn(move || {
+                let version = binary.as_ref().and_then(Self::version_for);
+                let services = Self::detect_external_services();
+                *cache.lock() = ProbeCache { checked: Some(std::time::Instant::now()), binary, version, services };
+                running_for_thread.store(false, Ordering::Release);
+            }).is_err() {
+                running.store(false, Ordering::Release);
+            }
         }
+        snapshot
     }
 
     pub fn save_tunnel_credentials(
@@ -673,7 +713,7 @@ impl TunnelManager {
 
     pub fn status(&self) -> TunnelStatus {
         let bin = self.find_binary();
-        let bin_ver = if bin.is_some() { self.detect_version() } else { None };
+        let (bin_ver, external_services) = self.cached_probe(&bin);
         let cfg = self.ctx.config.lock();
         let hostname = cfg.tunnel.hostname.clone();
         let tunnel_id = cfg.tunnel.tunnel_id.clone();
@@ -697,7 +737,7 @@ impl TunnelManager {
             last_error: self.last_error.lock().clone(),
             owned_pid: *self.owned_pid.lock(),
             registered_connections: *self.registered_connections.lock(),
-            external_cloudflared_services: Self::detect_external_services(),
+            external_cloudflared_services: external_services,
         }
     }
 }
